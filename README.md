@@ -282,8 +282,23 @@ that should carry the same weight.
 - Advanced static analysis capabilities
 - Extensive rule sets for security patterns
 - Installed separately: download [OpenGrep](https://github.com/opengrep/opengrep/releases),
-  or install semgrep (`pip install semgrep` or `actchain setup --install-all`) —
-  ActChain uses either binary
+  or install semgrep (`pip install semgrep` or `actchain setup --install-all`,
+  Linux/macOS only — semgrep publishes no Windows wheels) — ActChain uses
+  either binary
+
+#### Windows: scanner "blocked by OS policy"
+
+Scanner binaries installed from PyPI are unsigned, so **Smart App Control**
+(or an enterprise App Control/WDAC policy) may refuse to execute them even
+though they installed cleanly. ActChain detects this and reports the scanner
+as *Blocked by OS policy* (instead of a misleading "not found") in
+`actchain info`, `actchain setup` and scan errors. Your options:
+
+- allow the binary in your organization's policy,
+- turn off Smart App Control (Settings → Privacy & security → Windows
+  Security → App & browser control — note this is one-way on Windows 11), or
+- run ActChain inside WSL, where the policies don't apply and both scanners
+  are fully supported.
 
 ## 📊 Report Formats
 

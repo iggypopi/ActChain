@@ -15,6 +15,28 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger('actchain.utils.system')
 
+# Windows error codes raised when an OS application-control policy refuses
+# to execute a binary that exists on disk:
+#   1260 = ERROR_ACCESS_DISABLED_BY_POLICY (AppLocker / Group Policy)
+#   4551 = "An Application Control policy has blocked this file"
+#          (Smart App Control / WDAC)
+_POLICY_BLOCK_WINERRORS = (1260, 4551)
+
+# Command probe statuses (see SystemUtils.probe_command)
+PROBE_OK = 'ok'            # found and runs
+PROBE_MISSING = 'missing'  # not found on PATH
+PROBE_BLOCKED = 'blocked'  # found, but the OS refused to execute it
+PROBE_FAILED = 'failed'    # found, but running it failed for another reason
+
+POLICY_BLOCK_HINT = (
+    "The executable is installed, but your operating system refused to run it "
+    "(on Windows this is typically Smart App Control or an App Control/WDAC "
+    "policy — unsigned binaries, such as scanner tools installed from pip, "
+    "are a common casualty). Options: allow the binary in your policy, turn "
+    "off Smart App Control (Settings > Privacy & security > Windows Security "
+    "> App & browser control), or run the affected tool inside WSL."
+)
+
 
 class SystemUtils:
     """Utilities for system operations."""
@@ -76,6 +98,55 @@ class SystemUtils:
         return None
 
     @staticmethod
+    def probe_command(command: str) -> Dict[str, Optional[str]]:
+        """
+        Locate a command and check that it actually executes.
+
+        Distinguishes "not installed" from "installed but the OS refuses to
+        run it" (e.g. Windows Smart App Control / WDAC blocking an unsigned
+        scanner binary), so callers can give an actionable message instead
+        of a misleading "not found".
+
+        Args:
+            command: Bare command name (e.g. "zizmor")
+
+        Returns:
+            Dict with keys:
+              - 'status': one of PROBE_OK, PROBE_MISSING, PROBE_BLOCKED,
+                PROBE_FAILED
+              - 'path': resolved absolute path, or None when missing
+              - 'detail': short human-readable failure detail, or None
+        """
+        resolved = SystemUtils.resolve_command(command)
+        if not resolved:
+            return {'status': PROBE_MISSING, 'path': None, 'detail': None}
+
+        try:
+            result = subprocess.run(
+                [resolved, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+            if result.returncode == 0:
+                return {'status': PROBE_OK, 'path': resolved, 'detail': None}
+            detail = f"exited with code {result.returncode}"
+            stderr_snippet = (result.stderr or '').strip()
+            if stderr_snippet:
+                detail += f": {stderr_snippet[:200]}"
+            return {'status': PROBE_FAILED, 'path': resolved, 'detail': detail}
+        except OSError as e:
+            if getattr(e, 'winerror', None) in _POLICY_BLOCK_WINERRORS:
+                return {
+                    'status': PROBE_BLOCKED,
+                    'path': resolved,
+                    'detail': str(e),
+                }
+            return {'status': PROBE_FAILED, 'path': resolved, 'detail': str(e)}
+        except (subprocess.TimeoutExpired, subprocess.SubprocessError) as e:
+            return {'status': PROBE_FAILED, 'path': resolved, 'detail': str(e)}
+
+    @staticmethod
     def is_command_available(command: str) -> bool:
         """
         Check if a command is available on PATH and runs.
@@ -86,20 +157,7 @@ class SystemUtils:
         Returns:
             True if command is available, False otherwise
         """
-        resolved = SystemUtils.resolve_command(command)
-        if not resolved:
-            return False
-
-        try:
-            result = subprocess.run(
-                [resolved, "--version"],
-                capture_output=True,
-                text=True,
-                timeout=10
-            )
-            return result.returncode == 0
-        except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):
-            return False
+        return SystemUtils.probe_command(command)['status'] == PROBE_OK
 
     @staticmethod
     def is_docker_available() -> bool:
@@ -143,13 +201,31 @@ class SystemUtils:
 
     @staticmethod
     def create_environment_report() -> Dict[str, Any]:
-        """Create a comprehensive environment report."""
+        """Create a comprehensive environment report.
+
+        Each entry under ``dependencies`` is a probe result dict (see
+        :meth:`probe_command`) so callers can distinguish a missing tool
+        from one the OS refused to execute.
+        """
+        # Mirror OpenGrepScanner's selection: a working semgrep serves as the
+        # OpenGrep-compatible binary, so a broken/blocked opengrep must not be
+        # reported as the scanner's state when semgrep works. When opengrep is
+        # absent entirely, show whatever state semgrep is in.
+        opengrep_probe = SystemUtils.probe_command("opengrep")
+        if opengrep_probe['status'] != PROBE_OK:
+            semgrep_probe = SystemUtils.probe_command("semgrep")
+            if semgrep_probe['status'] == PROBE_OK or (
+                    opengrep_probe['status'] == PROBE_MISSING
+                    and semgrep_probe['status'] != PROBE_MISSING):
+                opengrep_probe = semgrep_probe
+
         return {
             "platform": SystemUtils.get_platform_info(),
             "dependencies": {
-                "git": SystemUtils.is_command_available("git"),
-                "docker": SystemUtils.is_docker_available(),
-                "zizmor": SystemUtils.is_command_available("zizmor"),
+                "git": SystemUtils.probe_command("git"),
+                "docker": SystemUtils.probe_command("docker"),
+                "zizmor": SystemUtils.probe_command("zizmor"),
+                "opengrep": opengrep_probe,
             },
             "environment_variables": {
                 "GITHUB_TOKEN": bool(SystemUtils.get_env_var("GITHUB_TOKEN")),

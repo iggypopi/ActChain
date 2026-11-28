@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-11-29
+
+### Added
+- Scanner availability probing now distinguishes "not installed" from
+  "installed but blocked by an OS application-control policy" (Windows
+  Smart App Control / WDAC, error codes 1260 and 4551). `actchain info`,
+  `actchain setup` and scanner startup errors report the blocked state
+  with remediation options instead of a misleading "not found"
+- `actchain info` now also reports OpenGrep/Semgrep availability
+- README troubleshooting section for policy-blocked scanner binaries
+
+### Changed
+- `actchain setup --install-all` no longer attempts `pip install semgrep`
+  on Windows (no Windows wheels exist); it points at the OpenGrep release
+  binaries and WSL instead
+
 ## [0.2.0] - 2026-11-04
 
 ### Added

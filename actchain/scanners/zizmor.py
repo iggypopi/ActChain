@@ -15,7 +15,9 @@ import yaml
 from .base import BaseScanner, ScannerError
 from ..constants import SCANNER_TIMEOUT
 from ..utils.security_utils import SecurityUtils
-from ..utils.system_utils import SystemUtils
+from ..utils.system_utils import (
+    POLICY_BLOCK_HINT, PROBE_BLOCKED, PROBE_FAILED, PROBE_OK, SystemUtils
+)
 
 logger = logging.getLogger('actchain.scanners.zizmor')
 
@@ -46,21 +48,22 @@ class ZizmorScanner(BaseScanner):
         Raises:
             ScannerError: If zizmor is not available
         """
-        zizmor_path = SystemUtils.resolve_command("zizmor")
-        if zizmor_path:
-            try:
-                result = subprocess.run(
-                    [zizmor_path, "--version"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=10
-                )
-                if result.returncode == 0:
-                    logger.info(f"Found zizmor version: {result.stdout.strip()}")
-                    return zizmor_path
-            except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):
-                pass
+        probe = SystemUtils.probe_command("zizmor")
+        if probe['status'] == PROBE_OK:
+            logger.info(f"Found zizmor at {probe['path']}")
+            return probe['path']
+
+        if probe['status'] == PROBE_BLOCKED:
+            raise ScannerError(
+                f"Zizmor is installed at {probe['path']} but your OS blocked "
+                f"it from running ({probe['detail']}). {POLICY_BLOCK_HINT}"
+            )
+
+        if probe['status'] == PROBE_FAILED:
+            raise ScannerError(
+                f"Zizmor was found at {probe['path']} but failed to run "
+                f"({probe['detail']}). Try reinstalling it: pip install --force-reinstall zizmor"
+            )
 
         raise ScannerError(
             "Zizmor is required but not available. "

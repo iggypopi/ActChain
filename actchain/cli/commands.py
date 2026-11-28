@@ -21,7 +21,9 @@ from ..constants import (
 )
 from ..logging_config import configure_logging
 from ..utils.path_utils import PathUtils
-from ..utils.system_utils import SystemUtils
+from ..utils.system_utils import (
+    POLICY_BLOCK_HINT, PROBE_BLOCKED, PROBE_FAILED, PROBE_OK, SystemUtils
+)
 from .display import ActChainDisplay, esc
 
 console = Console()
@@ -370,18 +372,33 @@ def setup(install_all):
 
     dependencies = env_report['dependencies']
 
-    for dep_name, is_available in dependencies.items():
-        if is_available:
-            deps_table.add_row(dep_name.capitalize(), "[green]✓ Installed[/green]", "None")
+    install_hints = {
+        "zizmor": "pip install zizmor",
+        "opengrep": "Download from https://github.com/opengrep/opengrep/releases"
+                    " (or 'pip install semgrep' on Linux/macOS)",
+        "docker": "Install Docker",
+    }
+    any_blocked = False
+    for dep_name, probe in dependencies.items():
+        display_name = {'zizmor': 'Zizmor', 'opengrep': 'OpenGrep/Semgrep'}.get(
+            dep_name, dep_name.capitalize())
+        if probe['status'] == PROBE_OK:
+            deps_table.add_row(display_name, "[green]✓ Installed[/green]", "None")
+        elif probe['status'] == PROBE_BLOCKED:
+            any_blocked = True
+            deps_table.add_row(display_name, "[red]⛔ Blocked by OS policy[/red]",
+                               "See note below")
+        elif probe['status'] == PROBE_FAILED:
+            deps_table.add_row(display_name, "[yellow]✗ Installed but failing[/yellow]",
+                               esc((probe['detail'] or 'unknown error')[:60]))
         else:
-            if dep_name == "zizmor":
-                deps_table.add_row(dep_name.capitalize(), "[red]✗ Missing[/red]", "pip install zizmor")
-            elif dep_name == "docker":
-                deps_table.add_row(dep_name.capitalize(), "[red]✗ Missing[/red]", "Install Docker")
-            else:
-                deps_table.add_row(dep_name.capitalize(), "[red]✗ Missing[/red]", f"Install {dep_name}")
+            deps_table.add_row(display_name, "[red]✗ Missing[/red]",
+                               install_hints.get(dep_name, f"Install {dep_name}"))
 
     console.print(deps_table)
+
+    if any_blocked:
+        console.print(f"\n[red]Blocked by OS policy:[/red] {esc(POLICY_BLOCK_HINT)}")
 
     # Check environment variables
     env_vars = env_report['environment_variables']
@@ -410,8 +427,18 @@ def _install_optional_dependencies():
     # explicitly passed --install-all.
     optional_packages = [
         ("zizmor", "GitHub Actions security scanner"),
-        ("semgrep", "OpenGrep/Semgrep scanner support"),
     ]
+    if sys.platform == 'win32':
+        # semgrep publishes no Windows wheels, so a pip install is doomed;
+        # point at the OpenGrep binary releases instead.
+        console.print(
+            "[yellow]Note:[/yellow] semgrep cannot be pip-installed on Windows. "
+            "For the second scanner, download an OpenGrep release binary "
+            "(https://github.com/opengrep/opengrep/releases) and put it on your PATH, "
+            "or run ActChain under WSL."
+        )
+    else:
+        optional_packages.append(("semgrep", "OpenGrep/Semgrep scanner support"))
 
     for package, description in optional_packages:
         try:

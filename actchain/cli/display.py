@@ -48,7 +48,10 @@ from ..pipeline.stages import (
 from ..reports import ReportManager, ReportManagerError
 from ..scanners import ScannerError, get_scanner
 from ..utils.security_utils import SecurityUtils
-from ..utils.system_utils import SystemUtils
+from ..utils.system_utils import (
+    POLICY_BLOCK_HINT, PROBE_BLOCKED, PROBE_FAILED, PROBE_MISSING, PROBE_OK,
+    SystemUtils
+)
 
 console = Console()
 logger = logging.getLogger('actchain.cli.display')
@@ -109,9 +112,19 @@ class ActChainDisplay:
         deps_table.add_column("Dependency", style="bold")
         deps_table.add_column("Status", justify="center")
 
-        for dep_name, is_available in env_report['dependencies'].items():
-            status = "[green]✓ Installed[/green]" if is_available else "[red]✗ Not Found[/red]"
-            deps_table.add_row(dep_name.capitalize(), status)
+        dep_display_names = {'zizmor': 'Zizmor', 'opengrep': 'OpenGrep/Semgrep'}
+        status_labels = {
+            PROBE_OK: "[green]✓ Installed[/green]",
+            PROBE_MISSING: "[red]✗ Not Found[/red]",
+            PROBE_BLOCKED: "[red]⛔ Blocked by OS policy[/red]",
+            PROBE_FAILED: "[yellow]✗ Installed but failing[/yellow]",
+        }
+        any_blocked = False
+        for dep_name, probe in env_report['dependencies'].items():
+            label = status_labels.get(probe['status'], "[red]✗ Not Found[/red]")
+            deps_table.add_row(dep_display_names.get(dep_name, dep_name.capitalize()), label)
+            if probe['status'] == PROBE_BLOCKED:
+                any_blocked = True
 
         env_vars = env_report['environment_variables']
         for var_name, is_set in env_vars.items():
@@ -119,6 +132,13 @@ class ActChainDisplay:
             deps_table.add_row(var_name, status)
 
         self.console.print(deps_table)
+
+        if any_blocked:
+            self.console.print(Panel(
+                esc(POLICY_BLOCK_HINT),
+                title="Blocked by OS policy",
+                border_style="red"
+            ))
 
         self.console.print(Panel(
             "To scan a GitHub Actions workflow, use:\n"

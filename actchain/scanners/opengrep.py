@@ -16,7 +16,9 @@ import yaml
 from .base import BaseScanner, ScannerError
 from ..constants import SCANNER_TIMEOUT
 from ..utils.security_utils import SecurityUtils
-from ..utils.system_utils import SystemUtils
+from ..utils.system_utils import (
+    POLICY_BLOCK_HINT, PROBE_BLOCKED, PROBE_OK, SystemUtils
+)
 
 logger = logging.getLogger('actchain.scanners.opengrep')
 
@@ -43,29 +45,34 @@ class OpenGrepScanner(BaseScanner):
         Raises:
             ScannerError: If neither tool is available
         """
+        blocked = None
+        failed = None
         for tool in ("opengrep", "semgrep"):
-            tool_path = SystemUtils.resolve_command(tool)
-            if not tool_path:
-                continue
-            try:
-                result = subprocess.run(
-                    [tool_path, "--version"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=10
-                )
-                if result.returncode == 0:
-                    logger.info(f"Found {tool} version: {result.stdout.strip()}")
-                    return tool_path
+            probe = SystemUtils.probe_command(tool)
+            if probe['status'] == PROBE_OK:
+                logger.info(f"Found {tool} at {probe['path']}")
+                return probe['path']
+            if probe['status'] == PROBE_BLOCKED:
+                # Keep the first (preferred) blocked tool for the error text.
+                blocked = blocked or (tool, probe)
+                logger.warning(f"{tool} is installed but blocked by an OS policy: {probe['detail']}")
+            elif probe['detail']:
+                failed = failed or (tool, probe)
+                logger.warning(f"Error checking {tool}: {probe['detail']}")
 
-                logger.warning(f"{tool} version check failed with code {result.returncode}")
-                if result.stderr:
-                    logger.warning(f"{tool} stderr: {result.stderr[:200]}")
-            except subprocess.TimeoutExpired:
-                logger.warning(f"{tool} version check timed out")
-            except (OSError, subprocess.SubprocessError) as e:
-                logger.warning(f"Error checking {tool}: {e}")
+        if blocked:
+            tool, probe = blocked
+            raise ScannerError(
+                f"{tool} is installed at {probe['path']} but your OS blocked "
+                f"it from running ({probe['detail']}). {POLICY_BLOCK_HINT}"
+            )
+
+        if failed:
+            tool, probe = failed
+            raise ScannerError(
+                f"{tool} was found at {probe['path']} but failed to run "
+                f"({probe['detail']}). Try reinstalling it."
+            )
 
         logger.error("OpenGrep is required but not installed. Install options:")
         logger.error("1. Download from: https://github.com/opengrep/opengrep/releases")
