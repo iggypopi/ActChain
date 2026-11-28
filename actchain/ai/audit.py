@@ -28,7 +28,10 @@ from ..constants import (
 )
 from ..core.refs import parse_action_ref
 from ..utils.security_utils import SecurityUtils
-from .client import AIAnalysisError, AIAuthenticationFailed, AIBudgetExhausted, AIClient
+from .client import (
+    AIAnalysisError, AIClient, AIUnrecoverableError,
+    record_failure_reason,
+)
 
 logger = logging.getLogger('actchain.ai.audit')
 
@@ -319,6 +322,50 @@ def _coverage_finding(entries: List[str]) -> dict:
     }
 
 
+def _select_candidates(actions: Dict[str, dict]) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
+    """
+    Pick the refs whose definition file may be sent to the audit agent.
+
+    Returns:
+        (candidates, statuses, duplicate_of): refs with raw content outside
+        the skipped namespaces, deduplicated by content identity (unsorted and
+        not yet capped); the 'skipped_namespace' statuses assigned so far; and
+        the map from each deduplicated ref to the candidate it duplicates.
+    """
+    statuses: Dict[str, str] = {}
+    duplicate_of: Dict[str, str] = {}
+    seen_identities: Dict[tuple, str] = {}
+    candidates: List[str] = []
+
+    for ref, action_data in actions.items():
+        if not isinstance(action_data, dict) or not action_data.get('raw_content'):
+            continue
+        parsed = parse_action_ref(ref)
+        base = parsed.base if parsed else str(ref)
+        if any(base.startswith(namespace) for namespace in AI_SKIP_NAMESPACES):
+            statuses[ref] = 'skipped_namespace'
+            continue
+        identity = _identity(ref, action_data)
+        if identity in seen_identities:
+            duplicate_of[ref] = seen_identities[identity]
+            continue
+        seen_identities[identity] = ref
+        candidates.append(ref)
+
+    return candidates, statuses, duplicate_of
+
+
+def count_auditable_actions(actions: Dict[str, dict]) -> int:
+    """
+    Number of action definition files :func:`audit_actions` would send.
+
+    Used for the privacy disclosure shown before the first request, so the
+    disclosed count comes from the same selection the audit applies.
+    """
+    candidates, _, _ = _select_candidates(actions)
+    return min(len(candidates), AI_MAX_ACTIONS_AUDITED)
+
+
 def audit_actions(
     client: AIClient,
     actions: dict,
@@ -349,25 +396,7 @@ def audit_actions(
         records enabled, per-ref statuses, status counts, batches,
         failed_batches, and dropped_findings.
     """
-    statuses: Dict[str, str] = {}
-    duplicate_of: Dict[str, str] = {}
-    seen_identities: Dict[tuple, str] = {}
-    candidates: List[str] = []
-
-    for ref, action_data in actions.items():
-        if not isinstance(action_data, dict) or not action_data.get('raw_content'):
-            continue
-        parsed = parse_action_ref(ref)
-        base = parsed.base if parsed else str(ref)
-        if any(base.startswith(namespace) for namespace in AI_SKIP_NAMESPACES):
-            statuses[ref] = 'skipped_namespace'
-            continue
-        identity = _identity(ref, action_data)
-        if identity in seen_identities:
-            duplicate_of[ref] = seen_identities[identity]
-            continue
-        seen_identities[identity] = ref
-        candidates.append(ref)
+    candidates, statuses, duplicate_of = _select_candidates(actions)
 
     candidates.sort(key=lambda ref: _order_key(ref, action_depths))
     for ref in candidates[AI_MAX_ACTIONS_AUDITED:]:
@@ -389,6 +418,7 @@ def audit_actions(
     findings: List[dict] = []
     failed_batches = 0
     dropped_findings = 0
+    failure_reasons: List[str] = []
 
     for index, batch in enumerate(batches, start=1):
         if on_progress is not None:
@@ -406,11 +436,12 @@ def audit_actions(
                 schema=_AUDIT_SCHEMA,
                 effort='high',
             )
-        except (AIBudgetExhausted, AIAuthenticationFailed) as e:
+        except AIUnrecoverableError as e:
             # Neither can recover within this scan: record this batch as
             # failed, everything not yet sent as not audited, and stop.
             failed_batches += 1
-            logger.warning(f'AI audit stopped at batch {index}/{len(batches)}: {e}')
+            record_failure_reason(failure_reasons, e)
+            logger.info(f'AI audit stopped at batch {index}/{len(batches)}: {e}')
             for ref, _ in batch:
                 statuses[ref] = 'failed'
             for later_batch in batches[index:]:
@@ -419,7 +450,8 @@ def audit_actions(
             break
         except AIAnalysisError as e:  # includes AIBatchRefused
             failed_batches += 1
-            logger.warning(f'AI audit batch {index}/{len(batches)} failed: {e}')
+            record_failure_reason(failure_reasons, e)
+            logger.info(f'AI audit batch {index}/{len(batches)} failed: {e}')
             for ref, _ in batch:
                 statuses[ref] = 'failed'
             continue
@@ -450,5 +482,7 @@ def audit_actions(
         'batches': len(batches),
         'failed_batches': failed_batches,
         'dropped_findings': dropped_findings,
+        # Distinct constructed reasons for failed batches (never raw API text).
+        'failure_reasons': failure_reasons,
     }
     return findings, coverage

@@ -36,6 +36,7 @@ from ..pipeline import (
     StageFinished,
     StageStarted,
 )
+from ..ai.summary import analysis_problems
 from ..constants import PIN_REMEDIATED_RULE_IDS
 from ..pipeline.stages import (
     AIAuditStage,
@@ -657,17 +658,28 @@ class ActChainDisplay:
         lines = [f"[bold]Model:[/bold] {esc(summary.get('model', '?'))}  "
                  f"[bold]API calls:[/bold] {summary.get('calls', 0)}"]
         triage = summary.get('triage') or {}
-        if triage.get('findings_triaged') is not None:
+        if not triage.get('error') and triage.get('findings_triaged') is not None:
             verdicts = triage.get('verdict_counts', {})
             verdict_text = ', '.join(f"{k}: {v}" for k, v in sorted(verdicts.items())) or 'none'
             lines.append(f"[bold]Triage:[/bold] {triage['findings_triaged']} finding(s) — {esc(verdict_text)}")
         coverage = summary.get('audit_coverage') or {}
-        if coverage.get('audited') is not None:
-            lines.append(
+        if not coverage.get('error') and coverage.get('audited') is not None:
+            audit_line = (
                 f"[bold]Audit:[/bold] {coverage.get('audited', 0)} action(s) audited, "
-                f"{coverage.get('truncated', 0)} truncated, "
-                f"{coverage.get('skipped_cap', 0) + coverage.get('skipped_namespace', 0)} skipped")
-        self.console.print(Panel('\n'.join(lines), title="AI Analysis", border_style="magenta"))
+                f"{coverage.get('truncated', 0)} truncated")
+            if coverage.get('skipped_namespace'):
+                audit_line += (f", {coverage['skipped_namespace']} skipped "
+                               f"(official actions/* and github/* namespaces)")
+            if coverage.get('skipped_cap'):
+                audit_line += f", {coverage['skipped_cap']} skipped (audit cap)"
+            lines.append(audit_line)
+
+        # Anything that did not run or failed is stated explicitly: a row of
+        # zeros must never read as a clean AI analysis.
+        problems = analysis_problems(summary)
+        lines.extend(f"[red]✗ {esc(problem)}[/red]" for problem in problems)
+        self.console.print(Panel('\n'.join(lines), title="AI Analysis",
+                                 border_style="red" if problems else "magenta"))
 
     def _display_gate_result(self, context: ScanContext) -> None:
         gate = context.gate

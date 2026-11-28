@@ -14,4 +14,4 @@ rich>=14.1.0
 requests>=2.33.0
 urllib3>=2.8.0
 certifi>=2026.10.19
-zizmor>=1.11.0
+zizmor>=1.25.0

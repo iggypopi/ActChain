@@ -29,8 +29,15 @@ results/reports is in scope and very welcome.
 ## Data handling
 
 - ActChain communicates with the GitHub API (via PyGithub/requests) to fetch
-  the workflows and actions you ask it to scan. Without `--ai`, it talks to
-  nothing else.
+  the workflows and actions you ask it to scan. With the zizmor scanner alone
+  (`--scanner zizmor`) and without `--ai`, it talks to nothing else: zizmor is
+  always run offline.
+- The optional OpenGrep/Semgrep scanner uses the `p/github-actions` ruleset,
+  which the engine downloads from `semgrep.dev` at scan time. The scanned
+  files are analyzed locally and are not uploaded, and ActChain turns Semgrep
+  usage metrics off, but the request itself (your IP address, the ruleset
+  name) reaches `semgrep.dev`. This scanner only runs when its engine is
+  installed.
 - **AI analysis (`--ai`) is strictly opt-in** and sends data to the Anthropic
   API: the tool findings (sanitized, whitelisted fields) and up to 30 action
   definition files from the scanned repository. A runtime notice states what
@@ -38,10 +45,14 @@ results/reports is in scope and very welcome.
 - `ANTHROPIC_API_KEY` is read from the environment only (never a CLI flag),
   and log output is filtered for Anthropic-key-shaped strings.
 - Your GitHub token is read from `--token` or the `GITHUB_TOKEN` environment
-  variable (with `gh auth token` as a fallback), passed to the GitHub client
-  (and inherited by scanner subprocesses via the environment); it is never
-  written to reports or logs, and log output is additionally filtered for
-  token-shaped strings.
+  variable (with `gh auth token` as a fallback) and passed only to the GitHub
+  client. Scanner subprocesses run with GitHub and Anthropic credentials
+  removed from their environment; the token is never written to reports or
+  logs, and log output is additionally filtered for token-shaped strings.
+- Scanned content cannot switch the scanners off: zizmor runs with inline
+  `# zizmor: ignore[...]` comments and `zizmor.yml` discovery disabled, so the
+  author of a workflow or of a third-party action cannot suppress findings on
+  their own files.
 - All reports are written locally to the output directory you choose. There
   is no telemetry.
 - Reports can contain repository names, file paths and workflow excerpts —

@@ -285,5 +285,7 @@ class TestPayload:
             'verdict_counts': {'confirmed': 0, 'likely_false_positive': 0, 'needs_review': 0},
             'chunks': 0,
             'failed_chunks': 0,
+            'not_attempted_chunks': 0,
             'dropped_verdicts': 0,
+            'failure_reasons': [],
         }

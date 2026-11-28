@@ -281,18 +281,22 @@ that should carry the same weight.
 #### OpenGrep/Semgrep Scanner
 - Advanced static analysis capabilities
 - Extensive rule sets for security patterns
-- Installed separately: download [OpenGrep](https://github.com/opengrep/opengrep/releases),
-  or install semgrep (`pip install semgrep` or `actchain setup --install-all`,
-  Linux/macOS only — semgrep publishes no Windows wheels) — ActChain uses
+- Installed separately: `pip install semgrep` (or `actchain setup
+  --install-all`; wheels exist for Linux, macOS and Windows), or download
+  [OpenGrep](https://github.com/opengrep/opengrep/releases) — ActChain uses
   either binary
+- **Network note:** this scanner uses the `p/github-actions` ruleset, which the
+  engine downloads from `semgrep.dev` at scan time (no repository content is
+  sent, and ActChain disables Semgrep usage metrics). Use `--scanner zizmor`
+  for a scan that contacts only GitHub
 
 #### Windows: scanner "blocked by OS policy"
 
-Scanner binaries installed from PyPI are unsigned, so **Smart App Control**
-(or an enterprise App Control/WDAC policy) may refuse to execute them even
-though they installed cleanly. ActChain detects this and reports the scanner
-as *Blocked by OS policy* (instead of a misleading "not found") in
-`actchain info`, `actchain setup` and scan errors. Your options:
+Scanner binaries (zizmor, Semgrep, OpenGrep) are not Authenticode-signed, so
+**Smart App Control** (or an enterprise App Control/WDAC policy) may refuse to
+execute them even though they installed cleanly. ActChain detects this and
+reports the scanner as *Blocked by OS policy* (instead of a misleading "not
+found") in `actchain info`, `actchain setup` and scan errors. Your options:
 
 - allow the binary in your organization's policy,
 - turn off Smart App Control (Settings → Privacy & security → Windows

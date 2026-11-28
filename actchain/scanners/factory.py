@@ -57,19 +57,30 @@ def get_scanner(scanner_type: str = "zizmor", min_severity: str = "low") -> Unio
     """
     scanners = []
 
+    unavailable = []
+
     if scanner_type in ["zizmor", "all"]:
         try:
             scanners.append(ScannerFactory.create_scanner("zizmor", min_severity))
             logger.info("Successfully initialized Zizmor scanner")
         except ScannerError as e:
-            logger.warning(f"Could not initialize Zizmor scanner: {e}")
+            unavailable.append(("Zizmor", e))
 
     if scanner_type in ["opengrep", "all"]:
         try:
             scanners.append(ScannerFactory.create_scanner("opengrep", min_severity))
             logger.info("Successfully initialized OpenGrep scanner")
         except ScannerError as e:
-            logger.warning(f"Could not initialize OpenGrep scanner: {e}")
+            unavailable.append(("OpenGrep", e))
+
+    # With 'all', a missing scanner is expected on many machines: say so in
+    # one line when another scanner carries the scan, and in full when the
+    # scan cannot run at all (the error below).
+    for name, error in unavailable:
+        if scanners:
+            logger.warning(f"{name} scanner unavailable - continuing without it. {error}")
+        else:
+            logger.warning(f"Could not initialize {name} scanner: {error}")
 
     if not scanners:
         # Never silently substitute a different scanner than the one the

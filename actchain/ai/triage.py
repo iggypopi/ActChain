@@ -21,7 +21,10 @@ from ..constants import (
     AI_MAX_FINDINGS_PER_TRIAGE_CALL,
 )
 from ..utils.security_utils import SecurityUtils
-from .client import AIAnalysisError, AIAuthenticationFailed, AIBudgetExhausted, AIClient
+from .client import (
+    AIAnalysisError, AIClient, AIUnrecoverableError,
+    record_failure_reason,
+)
 
 logger = logging.getLogger('actchain.ai.triage')
 
@@ -220,7 +223,12 @@ def triage_findings(
         'verdict_counts': {verdict: 0 for verdict in TRIAGE_VERDICTS},
         'chunks': 0,
         'failed_chunks': 0,
+        # Chunks never sent because triage stopped early (budget exhausted
+        # or authentication failed): their findings got no verdict either.
+        'not_attempted_chunks': 0,
         'dropped_verdicts': 0,
+        # Distinct constructed reasons for failed chunks (never raw API text).
+        'failure_reasons': [],
     }
     eligible = [f for f in findings if isinstance(f, dict) and f.get('finding_id')]
     if not eligible:
@@ -245,14 +253,17 @@ def triage_findings(
                 schema=_TRIAGE_SCHEMA,
                 effort='medium',
             )
-        except (AIBudgetExhausted, AIAuthenticationFailed) as e:
+        except AIUnrecoverableError as e:
             # Neither can recover within this scan, so stop triage entirely.
             summary['failed_chunks'] += 1
-            logger.warning(f'AI triage stopped at chunk {index}/{len(chunks)}: {e}')
+            summary['not_attempted_chunks'] = len(chunks) - index
+            record_failure_reason(summary['failure_reasons'], e)
+            logger.info(f'AI triage stopped at chunk {index}/{len(chunks)}: {e}')
             break
         except AIAnalysisError as e:  # includes AIBatchRefused
             summary['failed_chunks'] += 1
-            logger.warning(f'AI triage chunk {index}/{len(chunks)} failed: {e}')
+            record_failure_reason(summary['failure_reasons'], e)
+            logger.info(f'AI triage chunk {index}/{len(chunks)} failed: {e}')
             continue
         _apply_verdicts(response, id_map, summary)
 

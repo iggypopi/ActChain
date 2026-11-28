@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 import sys
+from typing import Optional
+
 import click
 from rich.console import Console
 from rich.table import Table
@@ -197,6 +199,11 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
     if ai and not re.match(AI_MODEL_PATTERN, ai_model or ''):
         console.print(f"[bold red]Error:[/bold red] Invalid --ai-model value: {esc(ai_model)}")
         sys.exit(1)
+    if ai:
+        ai_problem = _ai_preflight_error(os.environ)
+        if ai_problem:
+            console.print(f"[bold red]Error:[/bold red] {esc(ai_problem)}")
+            sys.exit(1)
     if pdf:
         import importlib.util
         if importlib.util.find_spec('fpdf') is None:
@@ -319,6 +326,61 @@ def info():
     display.show_environment_info()
 
 
+def _ai_preflight_error(environ) -> Optional[str]:
+    """
+    Check the prerequisites of --ai before any scanning starts.
+
+    Without this, a missing package or key only surfaces after the whole
+    scan ran, as failed AI requests. The key itself is never read beyond
+    "is it set": the SDK resolves it from the environment.
+
+    Returns:
+        A user-facing problem description, or None when AI analysis can start.
+    """
+    import importlib.util
+    if importlib.util.find_spec('anthropic') is None:
+        return 'AI analysis requires the "ai" extra: pip install "actchain[ai]"'
+    if any((environ.get(name) or '').strip()
+           for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')):
+        return None
+    # No usable key in the environment. The SDK can also authenticate from a
+    # credentials profile, so ask it; only a definite "nothing found" blocks.
+    if _sdk_resolves_credentials() is False:
+        return (
+            'AI analysis (--ai) needs an Anthropic API key in the ANTHROPIC_API_KEY '
+            'environment variable of THIS terminal session (it is deliberately not '
+            'accepted as a command-line flag). PowerShell: $env:ANTHROPIC_API_KEY = "sk-ant-..."  '
+            'bash/zsh: export ANTHROPIC_API_KEY="sk-ant-..."  '
+            'Create a key at https://console.anthropic.com/settings/keys'
+        )
+    return None
+
+
+def _sdk_resolves_credentials() -> Optional[bool]:
+    """
+    Ask the Anthropic SDK whether it can find credentials on its own.
+
+    Returns:
+        True or False when the SDK gives a definite answer, None when that
+        cannot be determined (the scan then proceeds and any authentication
+        problem is reported by the AI stage).
+    """
+    try:
+        import anthropic
+        client = anthropic.Anthropic()
+        for attribute in ('api_key', 'auth_token'):
+            value = getattr(client, attribute, None)
+            if isinstance(value, str) and value.strip():
+                return True
+        if not hasattr(client, 'credentials'):
+            # An SDK without this attribute may resolve credentials some
+            # other way: unknown, so do not block.
+            return None
+        return client.credentials is not None
+    except Exception:  # noqa: BLE001 - a preflight must never break the scan
+        return None
+
+
 def _show_scanner_availability(verbose: bool = False):
     """Show which scanners are available when using 'all' option."""
     if not verbose:
@@ -374,8 +436,8 @@ def setup(install_all):
 
     install_hints = {
         "zizmor": "pip install zizmor",
-        "opengrep": "Download from https://github.com/opengrep/opengrep/releases"
-                    " (or 'pip install semgrep' on Linux/macOS)",
+        "opengrep": "pip install semgrep, or download OpenGrep from "
+                    "https://github.com/opengrep/opengrep/releases",
         "docker": "Install Docker",
     }
     any_blocked = False
@@ -427,18 +489,15 @@ def _install_optional_dependencies():
     # explicitly passed --install-all.
     optional_packages = [
         ("zizmor", "GitHub Actions security scanner"),
+        ("semgrep", "OpenGrep/Semgrep scanner support"),
     ]
     if sys.platform == 'win32':
-        # semgrep publishes no Windows wheels, so a pip install is doomed;
-        # point at the OpenGrep binary releases instead.
         console.print(
-            "[yellow]Note:[/yellow] semgrep cannot be pip-installed on Windows. "
-            "For the second scanner, download an OpenGrep release binary "
-            "(https://github.com/opengrep/opengrep/releases) and put it on your PATH, "
-            "or run ActChain under WSL."
+            "[yellow]Note:[/yellow] the Semgrep and OpenGrep engines are not "
+            "Authenticode-signed, so Windows Smart App Control or an App Control "
+            "policy may block them after installation ('actchain info' reports "
+            "this as 'Blocked by OS policy')."
         )
-    else:
-        optional_packages.append(("semgrep", "OpenGrep/Semgrep scanner support"))
 
     for package, description in optional_packages:
         try:

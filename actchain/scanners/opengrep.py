@@ -74,11 +74,11 @@ class OpenGrepScanner(BaseScanner):
                 f"({probe['detail']}). Try reinstalling it."
             )
 
-        logger.error("OpenGrep is required but not installed. Install options:")
-        logger.error("1. Download from: https://github.com/opengrep/opengrep/releases")
-        logger.error("2. Or install semgrep: pip install semgrep (or 'actchain setup --install-all')")
-
-        raise ScannerError("OpenGrep (or semgrep) is required but not installed. Please install manually.")
+        raise ScannerError(
+            "OpenGrep (or semgrep) is not installed: 'pip install semgrep', or download "
+            "OpenGrep from https://github.com/opengrep/opengrep/releases "
+            "(see 'actchain setup')."
+        )
 
     def scan_workflow(self, content: str, path: str) -> Dict[str, Any]:
         """Scan a workflow file using OpenGrep."""
@@ -163,7 +163,11 @@ class OpenGrepScanner(BaseScanner):
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=SCANNER_TIMEOUT
+                timeout=SCANNER_TIMEOUT,
+                # No credentials for the engine, and no usage metrics: with
+                # real Semgrep, fetching registry rules otherwise enables
+                # metrics reporting to Semgrep, Inc.
+                env=SystemUtils.scanner_subprocess_env(extra={'SEMGREP_SEND_METRICS': 'off'}),
             )
         except subprocess.TimeoutExpired as e:
             raise ScannerError(f"OpenGrep scan timed out for {original_path}") from e

@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from ..ai.summary import analysis_problems
 from ..utils.file_utils import FileUtils
 from ..utils.security_utils import SecurityUtils
 
@@ -268,6 +269,13 @@ class PDFReportGenerator:
             model = _safe(ai.get('model') or 'unknown model', NAME_LIMIT)
             calls = _safe(ai.get('calls', 0), 12)
             self._write_line(f'AI analysis: {model}, {calls} calls')
+            # Failed or skipped AI steps are stated explicitly so the line
+            # above never reads as a clean analysis.
+            for problem in analysis_problems(ai):
+                self._write_line(f'AI analysis INCOMPLETE: {_safe(problem, 1400)}', indent=2.0)
+        elif ai.get('error'):
+            # Requested but could not start: not the same as "not enabled".
+            self._write_line(f"AI analysis UNAVAILABLE: {_safe(ai.get('error'), 400)}")
         else:
             self._write_line('AI analysis: not enabled')
 

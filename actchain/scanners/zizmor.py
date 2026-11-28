@@ -132,7 +132,18 @@ class ZizmorScanner(BaseScanner):
                 scan with zero findings.
         """
         logger.info(f"Scanning with Zizmor: {original_path}")
-        cmd = [self._zizmor_path, "--format=plain", file_path]
+        # The scanned file is untrusted, so nothing in it or around it may
+        # steer the scanner:
+        #   --no-ignores  inline "# zizmor: ignore[...]" comments would let
+        #                 the author of a workflow or third-party action.yml
+        #                 suppress its own findings (and pass the policy gate)
+        #   --no-config   zizmor otherwise loads any zizmor.yml found in the
+        #                 parent directories of the temp file
+        #   --offline     zizmor switches to online audits whenever it sees a
+        #                 GitHub token in its environment; results must not
+        #                 depend on how the user supplied the token
+        cmd = [self._zizmor_path, "--format=plain", "--no-ignores", "--no-config",
+               "--offline", file_path]
 
         try:
             result = subprocess.run(
@@ -140,26 +151,28 @@ class ZizmorScanner(BaseScanner):
                 capture_output=True,
                 text=True,
                 check=False,
-                timeout=SCANNER_TIMEOUT
+                timeout=SCANNER_TIMEOUT,
+                env=SystemUtils.scanner_subprocess_env(drop_prefixes=('ZIZMOR_',)),
             )
         except subprocess.TimeoutExpired as e:
             raise ScannerError(f"Zizmor scan timed out for {original_path}") from e
         except (OSError, subprocess.SubprocessError) as e:
             raise ScannerError(f"Zizmor process error: {e}") from e
 
-        findings = self._parse_zizmor_output(result.stdout, original_path)
-
-        # Zizmor uses non-zero exit codes when findings exist, so an exit
-        # code alone is not an error. An error is: nothing parseable on
-        # stdout AND a non-zero exit.
-        if not findings and not (result.stdout or '').strip() and result.returncode != 0:
+        # zizmor exit codes: 0 = no findings, 10-14 = findings (by highest
+        # severity). Everything else is a failure - 1 audit error, 2 bad
+        # arguments (zizmor older than 1.25 lacks --no-ignores), 3 no inputs
+        # - and must never read as a clean scan, whatever was printed.
+        if result.returncode != 0 and not 10 <= result.returncode <= 14:
             stderr_snippet = (result.stderr or '').strip()[:500]
+            hint = (" (zizmor 1.25.0 or newer is required: pip install --upgrade zizmor)"
+                    if result.returncode == 2 else "")
             raise ScannerError(
-                f"Zizmor exited with code {result.returncode} and no output. "
+                f"Zizmor failed with exit code {result.returncode}{hint}. "
                 f"stderr: {stderr_snippet}"
             )
 
-        return findings
+        return self._parse_zizmor_output(result.stdout, original_path)
 
     def _parse_zizmor_output(self, output: str, path: str) -> List[Dict[str, Any]]:
         """Parse Zizmor plain output into structured findings."""

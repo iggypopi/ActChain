@@ -7,13 +7,17 @@ Anthropic API client wrapper for ActChain's optional AI analysis.
 The ``anthropic`` SDK is an optional dependency (the ``ai`` extra) and is
 imported lazily so the rest of ActChain works without it. Every SDK error is
 mapped to :class:`AIAnalysisError` with a constructed message: raw exception
-text can quote request/response bodies and must never reach the console.
+text can quote request/response bodies and must never reach the normal
+console output or the reports. The one deliberate exception is the API's
+error message for a rejected request, which is written to the debug log
+(--debug only; stripped, truncated and redacted) so a request-shape problem
+can be diagnosed at all.
 """
 
 import json
 import logging
 import re
-from typing import Any
+from typing import Any, List, Optional, Tuple
 
 from ..constants import AI_MAX_CALLS_PER_SCAN, AI_MODEL_PATTERN
 from ..utils.security_utils import SecurityUtils
@@ -33,12 +37,75 @@ class AIBatchRefused(AIAnalysisError):
     """The safety classifier refused one request (that batch is skipped)."""
 
 
-class AIBudgetExhausted(AIAnalysisError):
+class AIUnrecoverableError(AIAnalysisError):
+    """
+    A failure that every further request in this scan would repeat (bad
+    credentials, unknown model, no credit, exhausted budget). The analysis
+    loops stop on it instead of sending the remaining requests.
+    """
+
+
+class AIBudgetExhausted(AIUnrecoverableError):
     """The per-scan API call budget is exhausted (no further calls can run)."""
 
 
-class AIAuthenticationFailed(AIAnalysisError):
+class AIAuthenticationFailed(AIUnrecoverableError):
     """Authentication with the Anthropic API failed (cannot recover mid-scan)."""
+
+
+class AIRequestRejected(AIUnrecoverableError):
+    """The API rejects this account or model outright (unknown model, no
+    credit, no permission); retrying with other content cannot help."""
+
+
+# Error types the Anthropic API documents. Only these are echoed back to the
+# user; anything else in an error body is treated as untrusted text.
+_KNOWN_API_ERROR_TYPES = frozenset({
+    'invalid_request_error', 'authentication_error', 'permission_error',
+    'not_found_error', 'request_too_large', 'rate_limit_error', 'api_error',
+    'overloaded_error', 'billing_error', 'timeout_error',
+})
+
+
+def _extract_api_error(error: Any) -> Tuple[Optional[str], str]:
+    """
+    Pull the documented error type and the message out of an SDK status error.
+
+    Returns:
+        (error_type, message). ``error_type`` is None unless it is one of the
+        documented types; ``message`` is control-character-stripped and may be
+        empty. The message can quote request content, so callers must not show
+        it outside debug logging.
+    """
+    body = getattr(error, 'body', None)
+    detail = body.get('error') if isinstance(body, dict) else None
+    if not isinstance(detail, dict):
+        return None, ''
+    error_type = detail.get('type')
+    # isinstance first: a malformed body may carry an unhashable value here.
+    if not isinstance(error_type, str) or error_type not in _KNOWN_API_ERROR_TYPES:
+        error_type = None
+    message = detail.get('message')
+    if not isinstance(message, str):
+        message = ''
+    return error_type, SecurityUtils.strip_control_chars(message, keep_newlines=False)
+
+
+_MAX_FAILURE_REASONS = 5
+
+
+def record_failure_reason(reasons: List[str], error: Exception) -> None:
+    """
+    Append a distinct failure reason to ``reasons`` (bounded, sanitized).
+
+    Reasons come from :class:`AIAnalysisError` messages, which this module
+    constructs itself, so they are safe to show; they are still stripped and
+    truncated defensively.
+    """
+    text = SecurityUtils.strip_control_chars(str(error), keep_newlines=False)[:200]
+    text = text or 'unknown error'
+    if text not in reasons and len(reasons) < _MAX_FAILURE_REASONS:
+        reasons.append(text)
 
 
 def _import_anthropic() -> Any:
@@ -107,6 +174,46 @@ class AIClient:
         """Number of API requests attempted by this client (budget counter)."""
         return self._calls_made
 
+    def _describe_status_error(self, error: Any) -> Tuple[str, bool]:
+        """
+        Build a user-facing reason for a failed API request.
+
+        The reason is always constructed here from the HTTP status and the
+        documented error type. The API's own message text can quote request
+        content (which includes untrusted scanned files), so it is never part
+        of the reason; it is written only to the debug log, which the user
+        opts into with --debug and which is control-character-stripped,
+        truncated and passed through the redacting log filter.
+
+        Returns:
+            (reason, unrecoverable): ``unrecoverable`` is True when every
+            further request in this scan would fail the same way.
+        """
+        status = getattr(error, 'status_code', None)
+        error_type, api_message = _extract_api_error(error)
+        if api_message:
+            logger.debug(f'Anthropic API error detail: {api_message[:500]}')
+        lowered = api_message.lower()
+
+        # Only the API's own not_found_error means "unknown model"; a bare
+        # 404 (for example from a misconfigured proxy or base URL) does not.
+        if error_type == 'not_found_error':
+            return (f"model '{self._model}' was not found or is not available to this "
+                    f"API key - choose another model with --ai-model"), True
+        if error_type == 'billing_error' or 'credit balance' in lowered:
+            return ('Anthropic API rejected the request: insufficient credit balance '
+                    'for this API key'), True
+        if status == 403 or error_type == 'permission_error':
+            return 'the Anthropic API key lacks permission for this request (HTTP 403)', True
+        if status == 413 or error_type == 'request_too_large':
+            return 'the request was too large for the Anthropic API (HTTP 413)', False
+        if isinstance(status, int) and status >= 500:
+            return f'the Anthropic API is unavailable (HTTP {status}) - try again later', False
+        shown_status = status if isinstance(status, int) else 'unknown'
+        suffix = f', {error_type}' if error_type else ''
+        return (f'Anthropic API error (HTTP {shown_status}{suffix}) - '
+                f're-run with --debug for details'), False
+
     def structured_request(self, system: str, user_content: str, schema: dict, effort: str) -> dict:
         """
         Make one structured-output request and return the parsed JSON object.
@@ -149,7 +256,10 @@ class AIClient:
         except sdk.RateLimitError as e:
             raise AIAnalysisError('Anthropic API rate limited - try again later') from e
         except sdk.APIStatusError as e:
-            raise AIAnalysisError(f'Anthropic API error (HTTP {getattr(e, "status_code", "unknown")})') from e
+            reason, unrecoverable = self._describe_status_error(e)
+            if unrecoverable:
+                raise AIRequestRejected(reason) from e
+            raise AIAnalysisError(reason) from e
         except sdk.APIConnectionError as e:
             raise AIAnalysisError('Could not reach the Anthropic API') from e
         except TypeError as e:

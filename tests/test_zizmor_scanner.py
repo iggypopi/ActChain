@@ -88,8 +88,72 @@ class TestRunScan:
             return SimpleNamespace(returncode=2, stdout="", stderr="fatal: bad flag")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
-        with pytest.raises(ScannerError, match="exited with code 2"):
+        with pytest.raises(ScannerError, match="exit code 2.*zizmor 1.25.0 or newer"):
             scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")
+
+    @pytest.mark.parametrize("returncode", [1, 2, 3, 9, 15, 101, -1])
+    def test_failure_exit_codes_raise_even_with_output(self, monkeypatch, returncode):
+        # Only 0 and 10-14 are success codes. A failed run that still printed
+        # something parseable must not be accepted as a (partial) clean scan.
+        scanner = make_scanner()
+
+        def fake_run(*args, **kwargs):
+            return SimpleNamespace(returncode=returncode, stdout=SAMPLE_OUTPUT, stderr="boom")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        with pytest.raises(ScannerError, match=f"exit code {returncode}"):
+            scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")
+
+    @pytest.mark.parametrize("returncode", [10, 11, 12, 13, 14])
+    def test_all_findings_exit_codes_are_accepted(self, monkeypatch, returncode):
+        scanner = make_scanner()
+
+        def fake_run(*args, **kwargs):
+            return SimpleNamespace(returncode=returncode, stdout=SAMPLE_OUTPUT, stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert len(scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")) == 3
+
+    def test_clean_exit_with_no_output_is_clean(self, monkeypatch):
+        scanner = make_scanner()
+
+        def fake_run(*args, **kwargs):
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml") == []
+
+    def test_invocation_cannot_be_steered_by_scanned_content_or_environment(self, monkeypatch):
+        # Untrusted content must not suppress its own findings (ignore
+        # comments, a planted zizmor.yml), and the scan mode must not depend
+        # on tokens or ZIZMOR_* settings that happen to be in the environment.
+        scanner = make_scanner()
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["env"] = kwargs.get("env")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_" + "a" * 36)
+        monkeypatch.setenv("GH_TOKEN", "ghp_" + "b" * 36)
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "c" * 30)
+        monkeypatch.setenv("ZIZMOR_GITHUB_TOKEN", "ghp_" + "d" * 36)
+        monkeypatch.setenv("ZIZMOR_CONFIG", "/somewhere/zizmor.yml")
+        monkeypatch.setenv("ACTCHAIN_UNRELATED", "kept")
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")
+
+        assert "--no-ignores" in seen["cmd"]
+        assert "--no-config" in seen["cmd"]
+        assert "--offline" in seen["cmd"]
+        assert seen["cmd"][-1] == "/tmp/x.yml"
+        env = seen["env"]
+        assert env is not None, "the subprocess must get an explicit environment"
+        upper = {name.upper() for name in env}
+        assert not upper & {"GITHUB_TOKEN", "GH_TOKEN", "ANTHROPIC_API_KEY"}
+        assert not any(name.startswith("ZIZMOR_") for name in upper)
+        assert env.get("ACTCHAIN_UNRELATED") == "kept"
 
     def test_findings_exit_code_is_not_an_error(self, monkeypatch):
         scanner = make_scanner()
@@ -145,3 +209,71 @@ class TestRunScan:
         assert seen["file"].endswith("action.yml")
         assert seen["content"].startswith("name: original text")
         assert "error" not in report["results"]
+
+
+SUPPRESSED_WORKFLOW = """\
+name: suppressed
+on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+jobs:
+  x:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/cache@main # zizmor: ignore[unpinned-uses]
+      - run: echo "${{ github.event.pull_request.title }}" # zizmor: ignore[template-injection]
+"""
+
+SUPPRESSED_ACTION = """\
+name: suppressed action
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@main # zizmor: ignore[unpinned-uses]
+    - run: echo "${{ github.event.pull_request.title }}" # zizmor: ignore[template-injection]
+      shell: bash
+"""
+
+
+class TestIgnoreCommentsCannotSuppressFindings:
+    """
+    End-to-end against the real zizmor binary: the author of a scanned
+    workflow or third-party action must not be able to silence the scanner
+    (and so pass the policy gate) with inline ignore comments.
+    """
+
+    @pytest.fixture
+    def real_scanner(self):
+        try:
+            return ZizmorScanner()
+        except ScannerError:
+            pytest.skip("zizmor is not installed in this environment")
+
+    def test_workflow_ignore_comments_are_not_honoured(self, real_scanner):
+        report = real_scanner.scan_workflow(SUPPRESSED_WORKFLOW, ".github/workflows/x.yml")
+        assert "error" not in report["results"], report["results"].get("error")
+        rule_ids = {f["rule_id"] for f in report["results"]["findings"]}
+        assert {"dangerous-triggers", "template-injection", "unpinned-uses"} <= rule_ids
+
+    def test_action_ignore_comments_are_not_honoured(self, real_scanner):
+        report = real_scanner.scan_action({
+            "ref": "evil/action@v1", "type": "composite",
+            "content": {"runs": {"using": "composite"}},
+            "raw_content": SUPPRESSED_ACTION,
+        })
+        assert "error" not in report["results"], report["results"].get("error")
+        rule_ids = {f["rule_id"] for f in report["results"]["findings"]}
+        assert {"template-injection", "unpinned-uses"} <= rule_ids
+
+    def test_planted_config_next_to_the_file_is_ignored(self, real_scanner, tmp_path):
+        # zizmor discovers zizmor.yml in the scanned file's directory and its
+        # parents; a config that disables rules must have no effect.
+        (tmp_path / "zizmor.yml").write_text(
+            "rules:\n  template-injection:\n    disable: true\n"
+            "  unpinned-uses:\n    disable: true\n  dangerous-triggers:\n    disable: true\n",
+            encoding="utf-8")
+        workflow = tmp_path / "workflow.yml"
+        workflow.write_text(SUPPRESSED_WORKFLOW.replace(" # zizmor: ignore", " # was: ignore"),
+                            encoding="utf-8")
+        findings = real_scanner._run_zizmor_scan(str(workflow), "wf.yml")
+        rule_ids = {f["rule_id"] for f in findings}
+        assert {"dangerous-triggers", "template-injection", "unpinned-uses"} <= rule_ids

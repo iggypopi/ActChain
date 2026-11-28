@@ -37,6 +37,30 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+class _CurrentStdoutHandler(logging.StreamHandler):
+    """
+    Console handler that writes to whatever ``sys.stdout`` is at emit time.
+
+    Rich's live progress display temporarily replaces ``sys.stdout`` with a
+    proxy that prints above the live region. A handler holding the original
+    stream object would write underneath the display, which then redraws over
+    the log lines (erasing them and leaving duplicated progress rows).
+    """
+
+    def __init__(self):
+        super().__init__(sys.stdout)
+
+    @property
+    def stream(self):
+        return sys.stdout
+
+    @stream.setter
+    def stream(self, value):
+        # StreamHandler.__init__ assigns the stream; ignore it so the
+        # property above always resolves the current sys.stdout.
+        pass
+
+
 class ActChainFilter(logging.Filter):
     """Custom filter for ActChain logging."""
 
@@ -92,11 +116,13 @@ class LoggingConfig:
         Returns:
             Configured logger
         """
-        # Determine log level
+        # Determine log level. The Rich display already reports progress,
+        # so the default console level is WARNING; INFO chatter is available
+        # through --verbose/--debug or ACTCHAIN_LOG_LEVEL.
         if log_level:
-            level = getattr(logging, log_level.upper(), logging.INFO)
+            level = getattr(logging, log_level.upper(), logging.WARNING)
         else:
-            level = logging.DEBUG if verbose else logging.INFO
+            level = logging.DEBUG if verbose else logging.WARNING
 
         # Create formatters
         console_formatter = LoggingConfig._get_console_formatter(verbose)
@@ -153,7 +179,7 @@ class LoggingConfig:
             verbose: bool
     ) -> logging.StreamHandler:
         """Create and configure console handler."""
-        handler = logging.StreamHandler(sys.stdout)
+        handler = _CurrentStdoutHandler()
         handler.setFormatter(formatter)
         handler.setLevel(level)
 

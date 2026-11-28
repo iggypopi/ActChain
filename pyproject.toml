@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "actchain"
-version = "0.2.1"
+version = "0.2.2"
 description = "A security analysis tool for GitHub Actions workflows and their dependencies"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -44,7 +44,7 @@ dependencies = [
     "requests>=2.33.0",
     "urllib3>=2.8.0",
     "certifi>=2026.10.19",
-    "zizmor>=1.11.0",
+    "zizmor>=1.25.0",
 ]
 
 [project.optional-dependencies]

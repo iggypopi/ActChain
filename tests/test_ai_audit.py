@@ -466,6 +466,7 @@ class TestRequestShapeAndCoverage:
             'batches': 0,
             'failed_batches': 0,
             'dropped_findings': 0,
+            'failure_reasons': [],
         }
 
     def test_coverage_counts_match_statuses(self, monkeypatch):

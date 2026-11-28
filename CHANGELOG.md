@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-11-29
+
+### Security
+- **Scanned content could suppress its own zizmor findings.** Inline
+  `# zizmor: ignore[...]` comments (and a `zizmor.yml` found near the scanned
+  file) were honoured, so the author of a workflow or of any third-party
+  action in the chain could blank ActChain's results for that file and pass
+  the pinning policy gate. zizmor now always runs with `--no-ignores` and
+  `--no-config` (requires zizmor >= 1.25.0; the dependency floor is raised)
+- Scanner subprocesses no longer inherit credentials: GitHub and Anthropic
+  tokens are removed from their environment. zizmor used to switch to online
+  audits whenever a GitHub token was present in the environment, so results
+  depended on how the token was supplied and the token was sent along with
+  attacker-chosen repository names; it now always runs with `--offline`
+- zizmor exit codes are checked strictly: only 0 and 10-14 are accepted, so a
+  failed run can no longer be read as a clean scan because it printed output
+- Semgrep usage metrics are disabled for the OpenGrep/Semgrep scanner, and
+  the documentation now states that this scanner downloads its ruleset from
+  `semgrep.dev` (previously the docs said ActChain contacts only GitHub)
+
+### Fixed
+- AI analysis failures are now explained. A failed triage or audit request
+  used to appear only as zero counts and "1 batch(es) failed"; the terminal,
+  the reports and the policy-gate verdict now give the reason (authentication,
+  insufficient credit, unknown model, HTTP status and error type), state how
+  many requests were never sent, and say when a step did not run at all
+- `--ai` fails fast, before scanning, when the `ai` extra is missing or no
+  Anthropic credential can be found, with the exact command to set the key
+- Log output no longer corrupts the live progress display (duplicated
+  progress rows, erased warnings): logging is routed through the display, and
+  the default console level is WARNING (`--verbose`/`--debug` or
+  `ACTCHAIN_LOG_LEVEL=INFO` restore the detail)
+- Scanners installed in the running Python environment are found even when
+  its scripts directory is not on `PATH` (a virtualenv used without
+  activation)
+- `actchain setup --install-all` installs semgrep on Windows again: the 0.2.1
+  note that semgrep has no Windows wheels was wrong (they exist since
+  semgrep 1.112)
+- A missing optional scanner is reported in one line instead of four
+
 ## [0.2.1] - 2026-11-29
 
 ### Fixed
@@ -30,8 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `actchain setup --install-all` no longer attempts `pip install semgrep`
-  on Windows (no Windows wheels exist); it points at the OpenGrep release
-  binaries and WSL instead
+  on Windows; it points at the OpenGrep release binaries and WSL instead
+  (reverted in 0.2.2 — the premise that semgrep has no Windows wheels was
+  wrong)
 
 ## [0.2.0] - 2026-11-04
 

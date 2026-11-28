@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Set
 from .base import Stage, StageError
 from .context import ActionNode, GateResult, ScanContext
 from .events import EventCallback, ItemProgress, Notice
+from ..ai.summary import audit_problem, triage_problem
 from ..constants import (
     MALICIOUS_RULE_IDS,
     MAX_TOTAL_ACTIONS,
@@ -221,9 +222,10 @@ class AITriageStage(Stage):
                 emit(Notice(stage=self.name, level='warning',
                             title='AI analysis unavailable', body=str(e)))
                 return
-            # Privacy disclosure (R12): say exactly what leaves the machine.
-            from ..constants import AI_MAX_ACTIONS_AUDITED
-            audited = min(len(context.actions), AI_MAX_ACTIONS_AUDITED)
+            # Privacy disclosure (R12): say exactly what leaves the machine,
+            # using the audit's own selection so the two cannot drift.
+            from ..ai import count_auditable_actions
+            audited = count_auditable_actions(context.actions)
             emit(Notice(
                 stage=self.name, level='info', title='AI analysis enabled',
                 body=(f"Sending the tool findings and up to {audited} action "
@@ -237,6 +239,10 @@ class AITriageStage(Stage):
                 context.ai_client, context.findings,
                 on_progress=lambda msg: emit(ItemProgress(stage=self.name, label=msg, done=0)))
             context.ai_summary['triage'] = summary
+            problem = triage_problem(summary)
+            if problem:
+                emit(Notice(stage=self.name, level='warning',
+                            title='AI triage incomplete', body=problem))
         except AIAnalysisError as e:
             context.ai_summary['triage'] = {'enabled': False, 'error': str(e)}
             emit(Notice(stage=self.name, level='warning',
@@ -270,6 +276,11 @@ class AIAuditStage(Stage):
             context.add_finding(finding)
         context.ai_summary['audit_coverage'] = coverage
         context.ai_summary['calls'] = getattr(context.ai_client, 'calls_made', 0)
+
+        problem = audit_problem(coverage)
+        if problem:
+            emit(Notice(stage=self.name, level='warning',
+                        title='AI audit incomplete', body=problem))
 
         malicious = [f for f in findings if f.get('malicious')]
         if malicious:
@@ -369,7 +380,7 @@ class PolicyGateStage(Stage):
         elif coverage.get('error') or not coverage.get('enabled'):
             reasons.append("AI audit was requested but did not run")
         elif coverage.get('failed_batches'):
-            reasons.append(f"AI audit incomplete: {coverage['failed_batches']} batch(es) failed")
+            reasons.append(f"AI audit incomplete: {audit_problem(coverage)}")
         elif any(status in ('failed', 'not_audited')
                  for status in (coverage.get('statuses') or {}).values()):
             reasons.append("AI audit incomplete: some actions were not analyzed")

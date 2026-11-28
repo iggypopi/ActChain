@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Any, Optional
 
+from ..ai.summary import analysis_problems
 from ..utils.file_utils import FileUtils
 
 logger = logging.getLogger('actchain.reports.html_converter')
@@ -196,6 +197,11 @@ class HTMLReportGenerator:
             lines.append(f"<p><strong>Audit coverage:</strong> {html.escape(str(coverage.get('audited', 0)))} "
                          f"audited, {html.escape(str(coverage.get('truncated', 0)))} truncated, "
                          f"{html.escape(str(skipped))} skipped</p>")
+
+        # Failed or skipped AI steps are stated explicitly so a row of zeros
+        # never reads as a clean analysis.
+        for problem in analysis_problems(ai):
+            lines.append(f'<p style="color:#c0392b"><strong>&#10007; {html.escape(problem)}</strong></p>')
 
         return f"""
     <div class="summary-card">

@@ -8,10 +8,12 @@ System utilities for ActChain.
 import logging
 import os
 import platform
+import re
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger('actchain.utils.system')
 
@@ -38,8 +40,80 @@ POLICY_BLOCK_HINT = (
 )
 
 
+# Credentials that must never be visible to scanner subprocesses. Scanners
+# parse untrusted repository content and need none of them; some scanners
+# also change behaviour when they see a token (zizmor silently switches to
+# online mode and sends it to github.com).
+_SUBPROCESS_SECRET_ENV_VARS = frozenset({
+    'GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_ENTERPRISE_TOKEN',
+    'GH_HOST', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'SEMGREP_APP_TOKEN',
+})
+# Beyond the known names, anything that looks like a credential is dropped
+# too (CI systems inject many: ACTIONS_RUNTIME_TOKEN, GITHUB_PAT, NPM_TOKEN,
+# cloud keys). Scanners need none of them; PATH, HOME, TEMP, proxy and
+# locale settings do not match and are kept.
+_SUBPROCESS_SECRET_NAME_PATTERN = re.compile(
+    r'(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)|(^|_)PAT($|_)'
+    r'|^ANTHROPIC_'
+)
+
+
 class SystemUtils:
     """Utilities for system operations."""
+
+    @staticmethod
+    def scanner_subprocess_env(drop_prefixes: Tuple[str, ...] = (),
+                               extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+        """
+        Build the environment for a scanner subprocess.
+
+        A copy of the current environment without credentials (the known
+        GitHub/Anthropic variables plus any variable whose name looks like a
+        token, secret, password or key) and without any variable whose name
+        starts with one of ``drop_prefixes`` (a scanner's own configuration
+        namespace, so ambient settings cannot change scan results), plus
+        ``extra``.
+
+        Args:
+            drop_prefixes: Upper-case variable-name prefixes to remove.
+            extra: Variables to set in the returned environment.
+
+        Returns:
+            The environment mapping to pass as ``env=`` to subprocess.run.
+        """
+        prefixes = tuple(prefix.upper() for prefix in drop_prefixes)
+        env = {
+            name: value for name, value in os.environ.items()
+            if name.upper() not in _SUBPROCESS_SECRET_ENV_VARS
+            and not _SUBPROCESS_SECRET_NAME_PATTERN.search(name.upper())
+            and not (prefixes and name.upper().startswith(prefixes))
+        }
+        if extra:
+            env.update(extra)
+        return env
+
+    @staticmethod
+    def _environment_executable_dirs() -> List[Path]:
+        """
+        Directories where the running Python environment installs executables:
+        the interpreter's own directory and its scripts directory (the same
+        directory in a virtualenv; ``<prefix>\\Scripts`` for a Windows system
+        install).
+        """
+        candidates = [Path(sys.executable).parent]
+        scripts_dir = sysconfig.get_path('scripts')
+        if scripts_dir:
+            candidates.append(Path(scripts_dir))
+
+        directories: List[Path] = []
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if resolved not in directories:
+                directories.append(resolved)
+        return directories
 
     @staticmethod
     def resolve_command(command: str) -> Optional[str]:
@@ -53,31 +127,42 @@ class SystemUtils:
         malicious repo could plant e.g. ``zizmor.exe`` at its root and have
         it executed. Resolving against PATH only closes that hole.
 
-        One exemption: the directory of the running Python interpreter
-        (``sys.executable``) is trusted even when it sits beneath the CWD.
-        The common layout puts the virtualenv inside the project directory
-        (``project/.venv/Scripts``), and pip installs console scripts like
-        ``zizmor`` next to the interpreter; anyone who could plant a binary
-        there already controls the interpreter executing this code, so no
-        trust is added by honoring it.
+        The running Python environment's own executable directories (the
+        interpreter's directory and its scripts directory) are trusted: they
+        are exempt from the CWD exclusion, and they are searched as a
+        fallback when PATH yields nothing. pip installs console scripts such
+        as ``zizmor`` there, the common layout puts the virtualenv inside the
+        project directory (``project/.venv/Scripts``), and a virtualenv is
+        often used without being activated. Anyone who could plant a binary
+        in those directories already controls the interpreter executing this
+        code, so honoring them adds no trust. PATH order still decides when
+        several copies exist, so the user's own choice is respected.
 
         Args:
             command: Bare command name (e.g. "zizmor")
 
         Returns:
-            Absolute path to the executable, or None if not found on PATH
+            Absolute path to the executable, or None if it was not found
         """
-        cwd = Path.cwd()
-        try:
-            interpreter_dir = Path(sys.executable).resolve().parent
-        except OSError:
-            interpreter_dir = None
         if sys.platform == 'win32':
             pathext = os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD')
             extensions = [e.lower() for e in pathext.split(os.pathsep) if e]
         else:
             extensions = ['']
 
+        def find_in(directory: Path) -> Optional[str]:
+            for ext in extensions:
+                candidate = directory / (
+                    command if command.lower().endswith(ext.lower()) or not ext
+                    else command + ext
+                )
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate.resolve())
+            return None
+
+        trusted_dirs = SystemUtils._environment_executable_dirs()
+
+        cwd = Path.cwd()
         try:
             cwd_resolved = cwd.resolve()
         except OSError:
@@ -94,19 +179,22 @@ class SystemUtils:
                 if not directory.is_absolute():
                     continue
                 resolved_dir = directory.resolve()
-                if resolved_dir != interpreter_dir and (
+                if resolved_dir not in trusted_dirs and (
                         resolved_dir == cwd_resolved or cwd_resolved in resolved_dir.parents):
                     continue
             except OSError:
                 continue
 
-            for ext in extensions:
-                candidate = directory / (
-                    command if command.lower().endswith(ext.lower()) or not ext
-                    else command + ext
-                )
-                if candidate.is_file() and os.access(candidate, os.X_OK):
-                    return str(candidate.resolve())
+            found = find_in(directory)
+            if found:
+                return found
+
+        # Not on PATH: the environment ActChain itself runs from may still
+        # have it (a virtualenv used without activation).
+        for directory in trusted_dirs:
+            found = find_in(directory)
+            if found:
+                return found
 
         return None
 
@@ -139,7 +227,8 @@ class SystemUtils:
                 [resolved, "--version"],
                 capture_output=True,
                 text=True,
-                timeout=10
+                timeout=10,
+                env=SystemUtils.scanner_subprocess_env(),
             )
             if result.returncode == 0:
                 return {'status': PROBE_OK, 'path': resolved, 'detail': None}
@@ -242,6 +331,6 @@ class SystemUtils:
             },
             "environment_variables": {
                 "GITHUB_TOKEN": bool(SystemUtils.get_env_var("GITHUB_TOKEN")),
-                "ACTCHAIN_LOG_LEVEL": SystemUtils.get_env_var("ACTCHAIN_LOG_LEVEL", "INFO"),
+                "ACTCHAIN_LOG_LEVEL": SystemUtils.get_env_var("ACTCHAIN_LOG_LEVEL", "WARNING"),
             }
         }
