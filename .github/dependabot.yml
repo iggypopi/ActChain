@@ -13,3 +13,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # One PR for all action bumps: actions that must stay on the same
+    # version (codeql-action init/analyze) break when bumped separately.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
