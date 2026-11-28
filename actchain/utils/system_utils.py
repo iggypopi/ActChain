@@ -53,6 +53,14 @@ class SystemUtils:
         malicious repo could plant e.g. ``zizmor.exe`` at its root and have
         it executed. Resolving against PATH only closes that hole.
 
+        One exemption: the directory of the running Python interpreter
+        (``sys.executable``) is trusted even when it sits beneath the CWD.
+        The common layout puts the virtualenv inside the project directory
+        (``project/.venv/Scripts``), and pip installs console scripts like
+        ``zizmor`` next to the interpreter; anyone who could plant a binary
+        there already controls the interpreter executing this code, so no
+        trust is added by honoring it.
+
         Args:
             command: Bare command name (e.g. "zizmor")
 
@@ -60,6 +68,10 @@ class SystemUtils:
             Absolute path to the executable, or None if not found on PATH
         """
         cwd = Path.cwd()
+        try:
+            interpreter_dir = Path(sys.executable).resolve().parent
+        except OSError:
+            interpreter_dir = None
         if sys.platform == 'win32':
             pathext = os.environ.get('PATHEXT', '.COM;.EXE;.BAT;.CMD')
             extensions = [e.lower() for e in pathext.split(os.pathsep) if e]
@@ -82,7 +94,8 @@ class SystemUtils:
                 if not directory.is_absolute():
                     continue
                 resolved_dir = directory.resolve()
-                if resolved_dir == cwd_resolved or cwd_resolved in resolved_dir.parents:
+                if resolved_dir != interpreter_dir and (
+                        resolved_dir == cwd_resolved or cwd_resolved in resolved_dir.parents):
                     continue
             except OSError:
                 continue

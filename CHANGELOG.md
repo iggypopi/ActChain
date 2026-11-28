@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.1] - 2026-11-29
 
+### Fixed
+- Scanners installed in a virtualenv that lives inside the directory
+  ActChain is run from (the standard `project/.venv` layout) were
+  rejected by the CWD binary-planting defense and reported as not
+  installed. The directory of the running interpreter is now trusted —
+  anyone able to plant a binary there already controls the interpreter —
+  while every other PATH entry beneath the CWD stays excluded
+
 ### Added
 - Scanner availability probing now distinguishes "not installed" from
   "installed but blocked by an OS application-control policy" (Windows

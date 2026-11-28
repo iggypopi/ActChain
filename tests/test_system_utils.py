@@ -61,3 +61,34 @@ class TestResolveCommand:
         monkeypatch.chdir(workdir)
         monkeypatch.setenv("PATH", str(bindir))  # absolute, but inside CWD
         assert SystemUtils.resolve_command(TOOL) is None
+
+    def test_interpreter_dir_under_cwd_is_trusted(self, tmp_path, monkeypatch):
+        # Standard layout: the venv lives inside the project directory the
+        # user runs from (project/.venv/Scripts). Console scripts installed
+        # next to the running interpreter must resolve even beneath the CWD —
+        # whoever could plant a binary there already owns the interpreter.
+        workdir = tmp_path / "work"
+        scripts = workdir / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        fake_python = _make_executable(scripts, "python")
+        exe = _make_executable(scripts, TOOL)
+        monkeypatch.chdir(workdir)
+        monkeypatch.setattr(sys, "executable", str(fake_python))
+        monkeypatch.setenv("PATH", str(scripts))
+        assert SystemUtils.resolve_command(TOOL) == str(exe)
+
+    def test_other_dirs_under_cwd_still_ignored_with_venv_interpreter(self, tmp_path, monkeypatch):
+        # The exemption is only the interpreter's own directory; a sibling
+        # directory inside the CWD (e.g. planted by a scanned checkout)
+        # stays excluded.
+        workdir = tmp_path / "work"
+        scripts = workdir / ".venv" / "Scripts"
+        scripts.mkdir(parents=True)
+        fake_python = _make_executable(scripts, "python")
+        planted = workdir / "tools"
+        planted.mkdir()
+        _make_executable(planted, TOOL)
+        monkeypatch.chdir(workdir)
+        monkeypatch.setattr(sys, "executable", str(fake_python))
+        monkeypatch.setenv("PATH", str(planted))
+        assert SystemUtils.resolve_command(TOOL) is None
