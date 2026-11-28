@@ -22,6 +22,11 @@ from ..utils.system_utils import (
 logger = logging.getLogger('actchain.scanners.zizmor')
 
 
+# Start of a finding in zizmor's plain output, e.g. "error[template-injection]:".
+# Anchored to the line start so echoed (untrusted) source lines cannot match.
+_FINDING_HEADER = re.compile(r'^(error|warning|help|note)\[[^\]]+\]:', re.MULTILINE)
+
+
 class ZizmorScanner(BaseScanner):
     """Scanner implementation using Zizmor for GitHub Actions security scanning."""
 
@@ -142,8 +147,11 @@ class ZizmorScanner(BaseScanner):
         #   --offline     zizmor switches to online audits whenever it sees a
         #                 GitHub token in its environment; results must not
         #                 depend on how the user supplied the token
-        cmd = [self._zizmor_path, "--format=plain", "--no-ignores", "--no-config",
-               "--offline", file_path]
+        #   --color=never zizmor forces ANSI colours when the CI variable is
+        #                 set (as in every CI system); colour codes wrap the
+        #                 finding headers and make them unparseable
+        cmd = [self._zizmor_path, "--format=plain", "--color=never", "--no-ignores",
+               "--no-config", "--offline", file_path]
 
         try:
             result = subprocess.run(
@@ -152,7 +160,8 @@ class ZizmorScanner(BaseScanner):
                 text=True,
                 check=False,
                 timeout=SCANNER_TIMEOUT,
-                env=SystemUtils.scanner_subprocess_env(drop_prefixes=('ZIZMOR_',)),
+                env=SystemUtils.scanner_subprocess_env(
+                    drop_prefixes=('ZIZMOR_',), extra={'NO_COLOR': '1'}),
             )
         except subprocess.TimeoutExpired as e:
             raise ScannerError(f"Zizmor scan timed out for {original_path}") from e
@@ -170,6 +179,17 @@ class ZizmorScanner(BaseScanner):
             raise ScannerError(
                 f"Zizmor failed with exit code {result.returncode}{hint}. "
                 f"stderr: {stderr_snippet}"
+            )
+
+        # Exit codes 10-14 mean zizmor found something. If no finding header
+        # can be recognised in the output, the output format is not what this
+        # parser understands (colour codes, a future format change): refuse
+        # to report the file as clean. Checked before the severity filter,
+        # which may legitimately drop every finding.
+        if result.returncode != 0 and not _FINDING_HEADER.search(result.stdout or ''):
+            raise ScannerError(
+                f"Zizmor reported findings (exit code {result.returncode}) but none could be "
+                f"parsed from its output; refusing to treat {original_path} as clean."
             )
 
         return self._parse_zizmor_output(result.stdout, original_path)

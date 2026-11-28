@@ -114,6 +114,38 @@ class TestRunScan:
         monkeypatch.setattr(subprocess, "run", fake_run)
         assert len(scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")) == 3
 
+    @pytest.mark.parametrize("stdout", [
+        # What zizmor prints when the CI variable makes it force colours:
+        "\x1b[1m\x1b[91merror[template-injection]\x1b[0m\x1b[1m\x1b[97m: code injection\x1b[0m\n"
+        "  \x1b[1m\x1b[94m-->\x1b[0m workflow.yml:10:9\n",
+        "",                                  # findings exit code, nothing printed
+        "3 findings: 0 informational, 0 low, 0 medium, 3 high\n",   # summary only
+        "  12 | run: echo 'error[forged]: inside an echoed snippet'\n",
+    ])
+    def test_findings_exit_code_with_nothing_parseable_fails_closed(self, monkeypatch, stdout):
+        # zizmor says it found something (exit 14) but no finding can be
+        # recognised: reporting that file as clean would be a silent bypass.
+        scanner = make_scanner()
+
+        def fake_run(*args, **kwargs):
+            return SimpleNamespace(returncode=14, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        with pytest.raises(ScannerError, match="none could be parsed"):
+            scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml")
+
+    def test_severity_filter_dropping_everything_is_not_an_error(self, monkeypatch):
+        # --min-severity high with only low findings: exit 12, headers are
+        # recognised, and the filter legitimately leaves nothing.
+        scanner = make_scanner(min_severity="high")
+        stdout = "note[some-rule]: a low severity note\n  --> workflow.yml:3:1\n"
+
+        def fake_run(*args, **kwargs):
+            return SimpleNamespace(returncode=12, stdout=stdout, stderr="")
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        assert scanner._run_zizmor_scan("/tmp/x.yml", "wf.yml") == []
+
     def test_clean_exit_with_no_output_is_clean(self, monkeypatch):
         scanner = make_scanner()
 
@@ -147,6 +179,8 @@ class TestRunScan:
         assert "--no-ignores" in seen["cmd"]
         assert "--no-config" in seen["cmd"]
         assert "--offline" in seen["cmd"]
+        assert "--color=never" in seen["cmd"]
+        assert seen["env"].get("NO_COLOR") == "1"
         assert seen["cmd"][-1] == "/tmp/x.yml"
         env = seen["env"]
         assert env is not None, "the subprocess must get an explicit environment"
@@ -241,8 +275,17 @@ class TestIgnoreCommentsCannotSuppressFindings:
     (and so pass the policy gate) with inline ignore comments.
     """
 
-    @pytest.fixture
-    def real_scanner(self):
+    @pytest.fixture(params=["plain", "ci"])
+    def real_scanner(self, request, monkeypatch):
+        # Run every case twice: once in a plain environment and once the way
+        # every CI system looks (CI=true makes zizmor force ANSI colours,
+        # which used to make all findings unparseable - and so invisible).
+        if request.param == "ci":
+            monkeypatch.setenv("CI", "true")
+            monkeypatch.setenv("GITHUB_ACTIONS", "true")
+        else:
+            monkeypatch.delenv("CI", raising=False)
+            monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
         try:
             return ZizmorScanner()
         except ScannerError:

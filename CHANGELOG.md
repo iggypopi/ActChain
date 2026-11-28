@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   audits whenever a GitHub token was present in the environment, so results
   depended on how the token was supplied and the token was sent along with
   attacker-chosen repository names; it now always runs with `--offline`
+- **zizmor findings were silently lost inside CI.** zizmor forces coloured
+  output when the `CI` environment variable is set; the colour codes made
+  every finding unparseable, and the run was accepted with zero findings.
+  Anyone running ActChain in GitHub Actions or another CI system got a clean
+  zizmor result and a passing policy gate regardless of the content. zizmor
+  now runs with `--color=never`/`NO_COLOR`, and a "findings exist" exit code
+  with nothing parseable is an error instead of a clean scan
 - zizmor exit codes are checked strictly: only 0 and 10-14 are accepted, so a
   failed run can no longer be read as a clean scan because it printed output
 - Semgrep usage metrics are disabled for the OpenGrep/Semgrep scanner, and
