@@ -36,6 +36,7 @@ from ..pipeline import (
     StageFinished,
     StageStarted,
 )
+from ..constants import PIN_REMEDIATED_RULE_IDS
 from ..pipeline.stages import (
     AIAuditStage,
     AITriageStage,
@@ -580,8 +581,34 @@ class ActChainDisplay:
             self._display_ai_summary(context)
         if context.gate and context.gate.evaluated:
             self._display_gate_result(context)
+        else:
+            self._display_pinning_hint(context)
 
         self._display_report_paths(context.report_paths, context.pr_url)
+
+    def _display_pinning_hint(self, context: ScanContext) -> None:
+        """
+        When a plain scan (no --create-pr) found unpinned action references,
+        tell the user ActChain can pin them instead of leaving the feature
+        undiscoverable.
+        """
+        if context.config.get('create_pr'):
+            return
+        unpinned = sum(1 for f in context.findings
+                       if f.get('rule_id') in PIN_REMEDIATED_RULE_IDS)
+        if not unpinned:
+            return
+        ai_note = "" if context.config.get('ai') else \
+            " Add --ai (with ANTHROPIC_API_KEY set) to include AI analysis in the gate."
+        self.console.print(Panel(
+            f"{unpinned} unpinned action reference(s) found. ActChain can pin them to the\n"
+            f"exact commit SHAs it just scanned and open a pull request:\n\n"
+            f"  [bold cyan]actchain scan ... --create-pr --dry-run[/bold cyan]   preview only, no writes\n"
+            f"  [bold cyan]actchain scan ... --create-pr[/bold cyan]             open the pinning PR\n"
+            f"[dim]{ai_note}[/dim]",
+            title="📌 Pinning available",
+            border_style="cyan"
+        ))
 
     def _display_malicious_alert(self, malicious: List[Dict[str, Any]]) -> None:
         lines = []

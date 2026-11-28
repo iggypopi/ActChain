@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with remediation options instead of a misleading "not found"
 - `actchain info` now also reports OpenGrep/Semgrep availability
 - README troubleshooting section for policy-blocked scanner binaries
+- Plain scans (without `--create-pr`) that find unpinned action references
+  now end with a "Pinning available" panel pointing at
+  `--create-pr --dry-run` / `--create-pr` (and `--ai`), so the pinning
+  feature is discoverable from the default workflow
 
 ### Changed
 - `actchain setup --install-all` no longer attempts `pip install semgrep`
