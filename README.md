@@ -27,15 +27,6 @@ clean.
 The full rule list, each graph check and the known limitations are in
 [Documentation.md](Documentation.md).
 
-To see the checks fire, scan the showcase workflow in the demo repository:
-`actchain scan --repo iggypopi/actchain-demo --workflow-path examples/supply-chain-risks.yml`
-
-It reports one malicious finding (`tj-actions/changed-files@v45.0.7`, listed
-as compromised by an advisory), a possibly compromised version that could not
-be verified (`reviewdog/action-setup@v1`), an impostor commit, a renamed
-repository and mutable references inside a pinned action, next to the zizmor
-findings, and exits with code 2.
-
 ## 📦 Installation
 
 Requires Python 3.10 or higher and a GitHub token.
