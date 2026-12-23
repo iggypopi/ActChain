@@ -1,0 +1,19 @@
+name: network checks
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s https://metadata.example.com/v1/info
+          curl -s https://api.example.com/metadata
+          echo "version 1169.254.169.2540 is not an address"
+          ip route add 169.254.0.0/16 dev eth0
+          curl -s http://169.254.1.1/health
+          aws sts get-caller-identity
+          gcloud auth print-access-token > /dev/null
+          echo "docs at https://cloud.google.com/compute/docs/metadata/overview"
+      - name: proxy exclusion lists
+        run: |
+          export NO_PROXY=169.254.169.254
+          echo "no_proxy=169.254.169.254" >> "$GITHUB_ENV"

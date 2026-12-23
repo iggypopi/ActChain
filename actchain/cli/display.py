@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional, Union
 import click
 from rich import box
 from rich.columns import Columns
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
@@ -42,10 +42,12 @@ from ..pipeline.stages import (
     AIAuditStage,
     AITriageStage,
     DiscoveryStage,
+    GraphChecksStage,
     PinningPRStage,
     PolicyGateStage,
     ReportStage,
     ScannerStage,
+    coverage_summary,
 )
 from ..reports import ReportManager, ReportManagerError
 from ..scanners import ScannerError, get_scanner
@@ -65,6 +67,7 @@ _NODE_STATUS_LABELS = {
     'limit': '[yellow](action limit reached)[/yellow]',
     'docker': '[blue](docker)[/blue]',
     'error': '[red](error)[/red]',
+    'reusable_workflow': '[yellow](reusable workflow — not scanned)[/yellow]',
 }
 
 
@@ -81,6 +84,35 @@ def esc(value: Any) -> str:
     return rich_escape(SecurityUtils.strip_control_chars(str(value)))
 
 
+def esc_line(value: Any) -> str:
+    """
+    Like :func:`esc`, for a value that must stay ONE line of a list.
+
+    Error messages are multi-line and partly quote scanned content; printed
+    as they are, one message could add free-standing lines to a panel (for
+    example a line that reads like a success message). Every run of
+    whitespace, line breaks included, becomes a single space.
+    """
+    # Whitespace first: LS/PS are line breaks and must become a space, not vanish.
+    return rich_escape(SecurityUtils.strip_control_chars(' '.join(str(value).split())))
+
+
+def _bullet_list(items: List[Any]) -> Table:
+    """
+    A bullet list of untrusted one-line items.
+
+    Each item is a grid cell, so text too long for the terminal wraps inside
+    its own column, indented under the bullet: a wrapped tail can never start
+    at the left edge and pass for a separate line of the panel.
+    """
+    grid = Table.grid(padding=(0, 1))
+    grid.add_column(no_wrap=True)
+    grid.add_column(overflow='fold')
+    for item in items:
+        grid.add_row("  •", esc_line(item))
+    return grid
+
+
 class ActChainDisplay:
     """Handles display and scanning logic for ActChain CLI."""
 
@@ -88,6 +120,8 @@ class ActChainDisplay:
         """Initialize the display handler."""
         self.console = console
         self._progress: Optional[Progress] = None
+        # (path, reason) of workflow files whose content could not be fetched.
+        self._fetch_failures: List[tuple] = []
 
     # ------------------------------------------------------------------
     # Environment info (unchanged behavior)
@@ -183,6 +217,9 @@ class ActChainDisplay:
                 scanners=components['scanners'],
                 workflows=workflows,
             )
+            for path, reason in self._fetch_failures:
+                context.skipped_workflows.append(path)
+                context.add_error('discovery', path, f"workflow could not be fetched: {reason}")
 
             # Interactive confirmation before any write to the scanned repo.
             # click.confirm reads STDIN, so both streams must be terminals;
@@ -208,6 +245,7 @@ class ActChainDisplay:
         for index, scanner in enumerate(context.scanners):
             stages.append(ScannerStage(scanner, index))
         stages.extend([
+            GraphChecksStage(),
             AITriageStage(),
             AIAuditStage(),
             PolicyGateStage(),
@@ -340,7 +378,11 @@ class ActChainDisplay:
             )
 
             try:
-                scanner_instances = get_scanner(config['scanner'], config['min_severity'])
+                scanner_instances = get_scanner(config['scanner'], config['min_severity'], {
+                    'honor_ignores': config.get('honor_ignores'),
+                    'opengrep_rules': config.get('opengrep_rules'),
+                    'opengrep_registry': config.get('opengrep_registry'),
+                })
                 components['scanners'] = scanner_instances if isinstance(scanner_instances, list) else [
                     scanner_instances]
             except ScannerError as e:
@@ -492,6 +534,9 @@ class ActChainDisplay:
                 except GitHubClientError as e:
                     logger.warning(f"Failed to fetch workflow {workflow['name']}: {e}")
                     progress.update(task, advance=1, description=f"Failed to fetch {esc(workflow['name'])}")
+                    # Remembered and recorded on the scan context: a workflow
+                    # that was never read must not vanish from the scan.
+                    self._fetch_failures.append((workflow['path'], str(e)))
                     continue
 
         if not workflow_data:
@@ -537,14 +582,28 @@ class ActChainDisplay:
             f"• Maximum Dependency Depth: {config['max_depth']}",
             f"• Scanner(s): {esc(scanner_display)}",
             f"• Minimum Severity: {esc(config['min_severity'])}",
+            f"• Graph Checks (advisories, commit provenance, repository state): "
+            f"{'Enabled' if config.get('graph_checks', True) else 'Disabled'}",
             f"• Deep Scan (heuristic dependencies): {'Enabled' if config.get('deep_scan') else 'Disabled'}",
             f"• AI Analysis: {'Enabled (' + esc(config.get('ai_model', '')) + ')' if config.get('ai') else 'Disabled'}",
             f"• Reports: JSON, HTML{', PDF' if config.get('pdf') else ''}",
             f"• Dependency Graph: {'Yes' if config.get('dependency_graph') else 'No'}",
         ]
+        # Where each rule-driven scanner gets its rules from (this is also
+        # where a registry download, the one extra network host, shows up).
+        for scanner in components.get('scanners', []):
+            sources = getattr(scanner, 'rule_sources', None)
+            if isinstance(sources, (list, tuple)) and sources:
+                shown = '; '.join(str(source) for source in sources[:6])[:300]
+                lines.append(f"• {esc(scanner.scanner_name)} rules: {esc(shown)}")
+        if config.get('honor_ignores'):
+            lines.append("• Ignore comments: honoured in this repository's own workflows "
+                         "(--honor-ignores); never in third-party actions")
         if config.get('create_pr'):
             mode = 'dry run (no push)' if config.get('dry_run') else 'enabled'
             lines.append(f"• Pinning PR: {mode} (gate severity: {esc(config.get('pr_gate_severity', 'high'))})")
+            if config.get('strict_transitive'):
+                lines.append("• Strict transitive: mutable references inside actions block the PR")
 
         self.console.print(Panel.fit('\n'.join(lines), title="Configuration", border_style="blue"))
 
@@ -562,7 +621,9 @@ class ActChainDisplay:
                                f"{len(context.workflows)} workflows:[/bold]")
             for workflow in context.workflows:
                 skipped = workflow['path'] in context.skipped_workflows
-                marker = "[yellow](skipped — parse failure)[/yellow]" if skipped else ""
+                # Skipped covers both a failed download and a failed parse.
+                marker = ("[yellow](skipped — could not be fetched or parsed)[/yellow]"
+                          if skipped else "")
                 self.console.print(f"  • {esc(workflow['name'])} {marker}")
 
         self.console.print("\n[bold]Supply Chain Dependency Trees:[/bold]")
@@ -578,6 +639,7 @@ class ActChainDisplay:
         if len(tables) > 2:
             self.console.print(tables[2])
 
+        self._display_coverage(context)
         if context.ai_summary:
             self._display_ai_summary(context)
         if context.gate and context.gate.evaluated:
@@ -586,6 +648,60 @@ class ActChainDisplay:
             self._display_pinning_hint(context)
 
         self._display_report_paths(context.report_paths, context.pr_url)
+
+    def _display_coverage(self, context: ScanContext) -> None:
+        """
+        Say what ran and what could not be checked.
+
+        Shown on every scan: findings alone do not tell a clean result from
+        an incomplete one.
+        """
+        coverage = coverage_summary(context)
+        graph = coverage['graph_checks']
+        lines = [f"[bold]Scanners:[/bold] {esc_line(', '.join(coverage['scanners']) or 'none')}"]
+        if not graph['enabled']:
+            lines.append("[bold]Graph checks:[/bold] [yellow]disabled (--no-graph-checks)[/yellow]")
+        elif graph['expected']:
+            ran_names = ', '.join(str(name) for name in graph['ran'])
+            lines.append(f"[bold]Graph checks:[/bold] {esc_line(ran_names or 'none completed')} "
+                         f"[dim]({graph['api_calls']} GitHub API request(s))[/dim]")
+        else:
+            lines.append("[bold]Graph checks:[/bold] [red]did not run[/red]")
+        if coverage['honor_ignores']:
+            lines.append("[yellow]Inline ignore comments in this repository's own workflows were "
+                         "honoured (--honor-ignores).[/yellow]")
+
+        problems: List[str] = []
+        missing = [name for name in graph['expected'] if name not in graph['ran']]
+        if missing:
+            problems.append(f"graph check(s) did not complete: {', '.join(str(n) for n in missing)}")
+        if coverage['skipped_workflows']:
+            problems.append(f"{len(coverage['skipped_workflows'])} workflow(s) could not be "
+                            f"fetched or parsed")
+        labels = {
+            'unresolved': 'reference(s) could not be resolved',
+            'error': 'reference(s) failed to resolve',
+            'limit': 'reference(s) beyond the action limit',
+            'max_depth': 'reference(s) beyond --max-depth',
+            'reusable_workflow': "reusable workflow(s) (job-level 'uses:') not scanned",
+            'unrecognised_status': 'reference(s) with an unrecognised status, treated as not scanned',
+        }
+        for status, count in sorted(coverage['unscanned_references'].items()):
+            problems.append(f"{count} {labels.get(status, status)}")
+        for error in coverage['errors'][:8]:
+            stage = error['stage'].split(':', 1)[-1]
+            problems.append(f"{stage} — {error['item'][:90]}: {error['message'][:160]}")
+        if coverage['errors_total'] > 8:
+            problems.append(f"... and {coverage['errors_total'] - 8} more error(s) — see the JSON report")
+
+        body: Any = '\n'.join(lines)
+        if problems:
+            lines.append("[bold red]Not checked:[/bold red]")
+            body = Group('\n'.join(lines), _bullet_list(problems))
+        self.console.print(Panel(
+            body,
+            title="Coverage" if coverage['complete'] else "Coverage — INCOMPLETE",
+            border_style="blue" if coverage['complete'] else "red"))
 
     def _display_pinning_hint(self, context: ScanContext) -> None:
         """
@@ -628,7 +744,7 @@ class ActChainDisplay:
         ))
 
     def _render_action_tree(self, workflow_name: str, roots: List[ActionNode]) -> Tree:
-        tree = Tree(f"[bold]Workflow: {esc(workflow_name)} [dim]({len(roots)} actions)[/dim][/bold]")
+        tree = Tree(f"[bold]Workflow: {esc(workflow_name)} [dim]({len(roots)} references)[/dim][/bold]")
 
         def add(parent, node: ActionNode) -> None:
             safe_ref = esc(node.ref)
@@ -642,7 +758,9 @@ class ActChainDisplay:
                         add(deps, child)
             else:
                 label = _NODE_STATUS_LABELS.get(node.status, f"[dim]({esc(node.status)})[/dim]")
-                parent.add(f"{safe_ref} {label}")
+                # Why it was not scanned, when discovery recorded a reason.
+                note = f" [dim]— {esc(node.note)[:200]}[/dim]" if node.note else ""
+                parent.add(f"{safe_ref} {label}{note}")
 
         for root in roots:
             add(tree, root)
@@ -685,19 +803,30 @@ class ActChainDisplay:
         gate = context.gate
         plan = context.pin_plan
         if gate.passed:
-            body = [f"[green]PASSED[/green] — no blocking findings at or above '{esc(gate.threshold)}'"]
+            head: Any = (f"[green]PASSED[/green] — no blocking findings at or above "
+                         f"'{esc_line(gate.threshold)}'")
         else:
-            body = ["[yellow]BLOCKED[/yellow] — the pinning PR was not opened:"]
-            body.extend(f"  • {esc(reason)}" for reason in gate.reasons)
+            head = Group("[yellow]BLOCKED[/yellow] — the pinning PR was not opened:",
+                         _bullet_list(gate.reasons))
+        body: List[str] = []
         if gate.excluded_findings:
             body.append(f"[dim]{gate.excluded_findings} unpinned-action finding(s) excluded "
                         f"(pinning is their fix).[/dim]")
+        if gate.residual_findings:
+            body.append(
+                f"[yellow]Residual risk:[/yellow] {gate.residual_findings} finding(s) about mutable "
+                f"references inside third-party actions, which pinning does not freeze "
+                f"(--strict-transitive makes them blocking).")
+        if gate.honor_ignores:
+            body.append("[yellow]Inline ignore comments in this repository's own workflows were "
+                        "honoured (--honor-ignores): findings suppressed there did not count.[/yellow]")
         if plan:
             body.append(f"Pin plan: {len(plan.entries)} reference(s) to pin, "
                         f"{len(plan.skipped)} skipped.")
         if context.config.get('dry_run') and context.report_paths.get('pin_preview'):
             body.append(f"Dry run — preview diff: {esc(context.report_paths['pin_preview'])}")
-        self.console.print(Panel('\n'.join(body), title="Pinning Policy Gate",
+        content = Group(head, '\n'.join(body)) if body else head
+        self.console.print(Panel(content, title="Pinning Policy Gate",
                                  border_style="green" if gate.passed else "yellow"))
 
     def _load_statistics(self, consolidated_path: Optional[str]) -> Dict[str, Any]:

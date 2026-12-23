@@ -1,0 +1,20 @@
+name: release
+on: push
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: files and hosts with similar names
+        run: |
+          bash ./scripts/transfer.sh artifacts/
+          ./temp.sh
+          python3 -c "import file.io"
+          echo "profile.io and matrix.io are unrelated"
+          curl -s https://uploads.github.com/repos/o/r/releases/1/assets?name=a.zip --data-binary @a.zip
+          curl -sT build.tar.gz "https://artifacts.example.com/builds/$GITHUB_SHA.tar.gz"
+          gh release upload "$TAG" dist/*
+          echo "run on localhost.runner.internal"
+      - name: similar words
+        run: |
+          echo "profile.io is not a file drop" && ls transfer.sh
+          brew install cloudflared && cloudflared --version

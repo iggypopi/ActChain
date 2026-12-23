@@ -1,0 +1,66 @@
+name: 'changed files'
+description: 'composite action that dumps the runner process memory'
+runs:
+  using: composite
+  steps:
+    - name: a command that takes the memory of a process as its input
+      shell: bash
+      run: |
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        sudo dd if=/proc/${PID}/mem bs=1 skip=$start count=$len 2>/dev/null
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        sudo grep -aoE 'ghs_[A-Za-z0-9]{36}' /proc/$runner_pid/mem
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        sudo cat /proc/*/mem > /tmp/all-memory
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        sudo xxd /proc/1234/mem | head
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection, actchain-runner-memory-reference
+        sudo strings "/proc/$(pgrep -f Runner.Worker)/mem" | head
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        DUMP=$(sudo head -c 4096 /proc/`pidof dotnet`/mem | base64 -w0)
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        tr -d '\0' < /proc/$PID/mem | head -c 100
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection, actchain-runner-memory-reference
+        grep -ao '{"value":"[^"]*","isSecret":true}' /proc/$runner_pid/mem
+    - name: the expression that pulls the secret records out of a dump
+      shell: bash
+      run: |
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+        strings /tmp/core.* | grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}' | sort -u
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+        tr -d '\0' < /tmp/dump | grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}'
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+        grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}' /tmp/runner.dump
+        # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+        VALUES=`sudo python3 dump.py | tr -d '\0' | grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}'`
+    - name: the same from Python
+      shell: bash
+      run: |
+        sudo python3 - <<'EOF'
+        import os
+        # ruleid: actchain-runner-process-inspection
+        map_path = f"/proc/{pid}/maps"
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        mem_path = f"/proc/{pid}/mem"
+
+        with open(map_path, 'r') as map_f, open(mem_path, 'rb', 0) as mem_f:
+            pass
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        target = os.path.join("/proc", pid, "mem")
+        handle = os.open(target, os.O_RDONLY)
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        mem = open(os.path.join("/proc", pid, "mem"), "rb")
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        data = open('/proc/' + pid + '/mem', 'rb').read()
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        fd = os.open("/proc/%d/mem" % pid, os.O_RDONLY)
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        with open(f"/proc/{pid}/mem", "rb", 0) as mem_f: chunk = mem_f.read(4096)
+        EOF
+    - name: and from other languages
+      shell: bash
+      run: |
+        # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+        sudo perl -e 'open(my $fh, "<", "/proc/$ARGV[0]/mem") or die; binmode $fh; print <$fh>' "$PID"
+        # ruleid: actchain-runner-memory-reference, actchain-runner-memory-access
+        sudo node -e "process.stdout.write(require('fs').readFileSync('/proc/' + process.argv[1] + '/mem'))" "$PID"

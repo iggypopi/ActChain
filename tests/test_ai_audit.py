@@ -66,7 +66,7 @@ def ai_finding(ref, **overrides):
 
 
 class TestSelection:
-    def test_official_namespaces_skipped(self):
+    def test_official_namespaces_are_audited_when_the_cap_allows(self):
         actions = {
             'actions/checkout@v4': make_action('actions/checkout@v4'),
             'github/codeql-action/init@v3': make_action('github/codeql-action/init@v3', subpath='init'),
@@ -75,14 +75,31 @@ class TestSelection:
         }
         client = FakeAIClient([{'findings': []}])
         _, coverage = audit_actions(client, actions, {})
-        assert coverage['statuses']['actions/checkout@v4'] == 'skipped_namespace'
-        assert coverage['statuses']['github/codeql-action/init@v3'] == 'skipped_namespace'
-        # 'actions-rs/' must not match the 'actions/' namespace prefix.
+        assert set(coverage['statuses'].values()) == {'audited'}
+        assert coverage['audited'] == 4
+        assert coverage['skipped_namespace'] == 0
+        assert len(client.requests) == 1
+        assert 'actions/checkout' in client.requests[0]['user_content']
+
+    def test_official_namespaces_are_audited_last(self, monkeypatch):
+        # With room for only two actions, the less-reviewed ones get the
+        # budget and the official ones are the ones left out.
+        monkeypatch.setattr(ai_audit, 'AI_MAX_ACTIONS_AUDITED', 2)
+        actions = {
+            'actions/checkout@v4': make_action('actions/checkout@v4'),
+            'github/codeql-action/init@v3': make_action('github/codeql-action/init@v3', subpath='init'),
+            # 'actions-rs/' must not match the 'actions/' namespace prefix.
+            'actions-rs/toolchain@v1': make_action('actions-rs/toolchain@v1'),
+            'evil-corp/exfil@v1': make_action('evil-corp/exfil@v1'),
+        }
+        # Official actions sit deeper, which would otherwise put them first.
+        depths = {'actions/checkout@v4': 3, 'github/codeql-action/init@v3': 3}
+        client = FakeAIClient([{'findings': []}])
+        _, coverage = audit_actions(client, actions, depths)
         assert coverage['statuses']['actions-rs/toolchain@v1'] == 'audited'
         assert coverage['statuses']['evil-corp/exfil@v1'] == 'audited'
-        assert coverage['skipped_namespace'] == 2
-        assert coverage['audited'] == 2
-        assert len(client.requests) == 1
+        assert coverage['statuses']['actions/checkout@v4'] == 'skipped_cap'
+        assert coverage['statuses']['github/codeql-action/init@v3'] == 'skipped_cap'
         assert 'actions/checkout' not in client.requests[0]['user_content']
 
     def test_deepest_ref_audited_under_cap(self, monkeypatch):
@@ -483,15 +500,15 @@ class TestRequestShapeAndCoverage:
         client = FakeAIClient([{'findings': []}])
         _, coverage = audit_actions(client, actions, depths)
         assert coverage['statuses'] == {
-            'actions/checkout@v4': 'skipped_namespace',
+            'actions/checkout@v4': 'skipped_cap',   # official namespace: audited last
             'big/action@v1': 'truncated',
             'small/action@v1': 'audited',
             'capped/action@v1': 'skipped_cap',
         }
         assert coverage['audited'] == 1
         assert coverage['truncated'] == 1
-        assert coverage['skipped_cap'] == 1
-        assert coverage['skipped_namespace'] == 1
+        assert coverage['skipped_cap'] == 2
+        assert coverage['skipped_namespace'] == 0
         assert coverage['failed'] == 0
         assert coverage['not_audited'] == 0
         assert coverage['batches'] == 1

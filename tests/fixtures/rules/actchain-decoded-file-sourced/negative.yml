@@ -1,0 +1,27 @@
+name: build
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: a decoded file that is not sourced
+        run: |
+          echo "$ENV_B64" | base64 -d > .env
+          cat .env | wc -l
+          echo "$ENV_B64" | base64 -d > .env.production
+          docker run --env-file .env.production app
+          echo "$KUBECONFIG_B64" | base64 -d > kubeconfig
+          KUBECONFIG=kubeconfig kubectl get pods
+      - name: a sourced file that was not decoded
+        run: |
+          source ./scripts/env.sh
+          . "$NVM_DIR/nvm.sh"
+          set -a; source config/defaults.env; set +a
+          base64 -w0 .env > env.b64
+          source .env
+      - name: a different file is sourced
+        run: |
+          echo "$ENV_B64" | base64 -d > ci.env
+          source ./scripts/ci.env.sh
+          echo "$ENV_B64" | base64 -d > a.env
+          source b.env

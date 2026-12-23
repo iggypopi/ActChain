@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The versions in pyproject.toml / requirements.in are minimum supported
+    # versions, not pins: only raise one when the new release no longer fits
+    # the declared range. (The hash-pinned requirements.txt is regenerated
+    # with uv - see CONTRIBUTING.md.)
+    versioning-strategy: increase-if-necessary
     groups:
       python-dependencies:
         patterns:

@@ -9,7 +9,7 @@ ActChain is a tool to analyze the security of GitHub Actions
 workflows and their dependent actions.
 """
 
-__version__ = '0.2.2'
+__version__ = '0.3.0'
 __author__ = 'Igor Stepansky'
 __license__ = 'MIT'
 

@@ -1,0 +1,45 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-runner-memory-reference/.
+
+rules:
+  - id: actchain-runner-memory-reference
+    message: >-
+      This code references the memory of a process: it names /proc/<pid>/mem outside a comment line
+      (directly, or as /proc/<pid> joined with /mem nearby), calls process_vm_readv, or runs gcore next
+      to a lookup of the GitHub Actions runner process (Runner.Worker or Runner.Listener). Dumping the
+      memory of the runner is how the tj-actions/changed-files and reviewdog/action-setup compromises
+      extracted the secrets of a job, so the reference blocks until someone has looked at it. It is not
+      proof of malice: sandbox tests, security profiles that deny the path and source checks that search
+      for it also name it. A command that visibly reads the path is reported by
+      actchain-runner-memory-access instead of, or in addition to, this rule.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Reference to process memory of the runner
+      actchain-severity: high
+      confidence: medium
+      category: credential-access
+      recommendation: >-
+        Read the step: find what is done with the path or the core dump. A test that expects the read to
+        fail, or a profile that denies it, is harmless; anything that reads, copies, encodes or uploads
+        the memory of another process is not, and the secrets of the affected jobs should then be rotated.
+      references:
+        - https://github.com/advisories/GHSA-mrrh-fwg8-r2c3
+        - https://www.cve.org/CVERecord?id=CVE-2025-30066
+        - https://attack.mitre.org/techniques/T1003/007/
+    pattern-regex: |-
+      (?x)
+        (?<![^\n])(?![ \t]{0,200}\#)[^\n]{0,300}/proc(?:/(?![A-Za-z_<>\[\]()-]{1,40}/)[^ \t\n/'"]{1,40}/mem(?![\w.-])|/(?:\$\([^\n)]{1,80}\)|`[^\n`]{1,80}`)/mem(?![\w.-])|/?['"][ \t]{0,2},[^\n,]{1,40},[ \t]{0,2}['"]mem['"]|/['"][ \t]{0,2}(?:\+[^\n+,]{1,40}\+|\.[^\n.,]{1,40}\.)[ \t]{0,2}['"]/mem['"])
+      | (?<=[^\n]{301})/proc(?:/(?![A-Za-z_<>\[\]()-]{1,40}/)[^ \t\n/'"]{1,40}/mem(?![\w.-])|/(?:\$\([^\n)]{1,80}\)|`[^\n`]{1,80}`)/mem(?![\w.-])|/?['"][ \t]{0,2},[^\n,]{1,40},[ \t]{0,2}['"]mem['"]|/['"][ \t]{0,2}(?:\+[^\n+,]{1,40}\+|\.[^\n.,]{1,40}\.)[ \t]{0,2}['"]/mem['"])
+      | (?<![\w.-])gcore[ \t]{1,4}[-$0-9"'`][^\n]{0,300}(?<![\w/.-])Runner(?:\.|\[\.\]|\\\.)(?:Worker|Listener)(?![\w/])
+      | (?<![\w/.-])Runner(?:\.|\[\.\]|\\\.)(?:Worker|Listener)(?![\w/])[^\n]{0,300}(?<![\w.-])gcore[ \t]{1,4}[-$0-9"'`]
+      | (?<![\w/.-])Runner(?:\.|\[\.\]|\\\.)(?:Worker|Listener)(?![\w/])[^\n]{0,300}\n(?:[^\n]{0,300}\n)?(?:[^\n]{0,300}\n)?[^\n]{0,200}(?<![\w.-])gcore[ \t]{1,4}[-$0-9"'`]
+      | \bprocess_vm_readv\b
+      | /proc/(?:[0-9]{1,10}|\$\w{1,40}|\$\{\w{1,40}\}|\{\w{1,40}\}|%[ds]|\$\$)(?=[ \t\r\n"';&)])[^\n]{0,200}["'}\w)]/mem(?![\w.-])
+      | /proc/(?:[0-9]{1,10}|\$\w{1,40}|\$\{\w{1,40}\}|\{\w{1,40}\}|%[ds]|\$\$)(?=[ \t\r\n"';&)])[^\n]{0,200}\n[^\n]{0,200}["'}\w)]/mem(?![\w.-])
+      | (?<![\w.-])cd[ \t]{1,3}["']?/proc/(?:[0-9]{1,10}|\$\w{1,40}|\$\{\w{1,40}\}|\{\w{1,40}\}|%[ds]|\$\$)["']?[ \t]{0,3}(?:&&|;|\r?\n)[^\n]{0,200}[ \t=<]mem(?![\w.=/:-])

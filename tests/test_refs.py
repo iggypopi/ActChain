@@ -1,7 +1,16 @@
 # Copyright (c) 2025 Igor Stepansky
 # SPDX-License-Identifier: MIT
 
-from actchain.core.refs import ActionRef, is_full_sha, parse_action_ref
+import pytest
+
+from actchain.core.refs import (
+    ActionRef,
+    is_full_sha,
+    is_plain_ref_name,
+    normalize_full_sha,
+    normalize_local_path,
+    parse_action_ref,
+)
 
 
 class TestParseActionRef:
@@ -76,3 +85,58 @@ class TestIsFullSha:
         assert not is_full_sha("g" * 40)
         assert not is_full_sha("")
         assert not is_full_sha(None)
+
+    def test_trailing_newline_is_not_part_of_a_sha_or_a_reference(self):
+        assert not is_full_sha("0" * 40 + "\n")
+        assert parse_action_ref("owner/repo@v1\n") is None
+
+
+class TestNormalizeFullSha:
+    def test_any_letter_case_is_one_commit(self):
+        sha = 'abcdef0123' * 4
+        assert normalize_full_sha(sha) == sha
+        assert normalize_full_sha(sha.upper()) == sha
+        assert normalize_full_sha(sha.title()) == sha
+
+    @pytest.mark.parametrize('value', [
+        'a' * 39, 'a' * 41, 'g' * 40, 'abc1234', '', 'v1', ' ' + 'a' * 40, 'a' * 40 + '\n', None, 7, b'a' * 40,
+    ])
+    def test_everything_else_is_not_a_full_sha(self, value):
+        assert normalize_full_sha(value) is None
+
+
+class TestPlainRefName:
+    @pytest.mark.parametrize('name', ['v1', 'main', 'releases/v1', 'v1.2.3', 'feature/a-b_c', 'abc1234'])
+    def test_accepts_tag_and_branch_names(self, name):
+        assert is_plain_ref_name(name)
+
+    @pytest.mark.parametrize('name', [
+        '', '..', '../pull/5/head', 'a/../b', 'a/./b', './a', '/a', 'a/', 'a//b', 'v1..v2', 'v1+build',
+        'a b', 'a?b', 'a#b', 'a%2f', 'a\x1b', 'a' * 256, None, 7,
+    ])
+    def test_rejects_names_that_could_change_a_request_path(self, name):
+        assert not is_plain_ref_name(name)
+
+
+class TestNormalizeLocalPath:
+    @pytest.mark.parametrize('raw, expected', [
+        ('./.github/actions/setup', '.github/actions/setup'),
+        ('./', ''),
+        ('./a/', 'a'),
+        ('./a//b', 'a/b'),
+        ('./a/./b', 'a/b'),
+        ('./a/../b', 'b'),
+        ('./a/b/..', 'a'),
+        ('./dir with space/x', 'dir with space/x'),
+    ])
+    def test_normalises_inside_the_repository(self, raw, expected):
+        assert normalize_local_path(raw) == expected
+
+    @pytest.mark.parametrize('raw', [
+        './..', './../x', './a/../../b', './a/../../../etc/passwd',
+        '../x', '/etc/passwd', 'a/b', '.\\a', 'owner/repo@v1', 'docker://alpine', '',
+        './a\\..\\..\\b', './a?ref=evil', './a#frag', './a%2e%2e/b', './a\x00b', './a\nb', './a\x1b[31m',
+        './${{ inputs.path }}', './' + 'a' * 300, None, 7, ['./a'],
+    ])
+    def test_rejects_escapes_and_unsafe_paths(self, raw):
+        assert normalize_local_path(raw) is None

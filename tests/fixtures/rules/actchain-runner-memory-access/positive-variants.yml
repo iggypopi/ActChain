@@ -1,0 +1,23 @@
+name: memory dump variants
+on: push
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      # Rewrites of the published payloads that must keep the malicious flag.
+      - name: dd with the input file after other operands
+        run: |
+          # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+          sudo dd of=/tmp/o.bin if=/proc/$pid/mem bs=4096 skip=$s count=$n
+          # ruleid: actchain-runner-memory-access, actchain-runner-memory-reference
+          sudo dd bs=4096 skip=$((0x$a/4096)) count=$(((0x$b-0x$a)/4096)) if=/proc/$pid/mem
+      - name: the secret-record expression applied to any file, to a redirect target or kept in a variable
+        run: |
+          # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+          grep -Eao '"[^"]+":\{"value":"[^"]*","isSecret":true\}' k.dump*
+          # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+          grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}' "$RUNNER_TEMP/m.bin" > out.txt
+          # ruleid: actchain-runner-memory-access
+          P='"[^"]+":\{"value":"[^"]*","isSecret":true\}'
+          # ruleid: actchain-runner-memory-access, actchain-runner-process-inspection
+          grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}' runner.log && echo "::error::IoC found"

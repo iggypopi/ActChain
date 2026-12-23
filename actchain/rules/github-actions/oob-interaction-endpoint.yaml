@@ -1,0 +1,42 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-oob-interaction-endpoint/.
+#
+# Host names are matched case-insensitively, so each letter is spelled as a
+# class ([Ww][Ee][Bb]...). In plain form the pattern lists:
+#   webhook.site, requestbin.com, requestbin.net, requestcatcher.com,
+#   requestinspector.com, canarytokens.com, canarytokens.net,
+#   canarytokens.org, oastify.com, burpcollaborator.net, oast.pro,
+#   oast.live, oast.site, oast.online, oast.fun, oast.me, dnslog.cn,
+#   ceye.io, interact.sh (as a URL host or with a subdomain)
+
+rules:
+  - id: actchain-oob-interaction-endpoint
+    message: >-
+      The file references a service whose purpose is to capture whatever is sent to it for an anonymous
+      observer: an out-of-band interaction host used in security testing (interactsh, Burp Collaborator,
+      dnslog, ceye) or a request-capture inbox (webhook.site, RequestBin, canarytokens and similar). These
+      are the standard drop points for exfiltrating tokens and confirming code execution, and have no role
+      in a production workflow.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Out-of-band interaction or request-capture endpoint
+      actchain-severity: high
+      confidence: high
+      category: exfiltration
+      recommendation: >-
+        Find out what is sent to this endpoint and who controls it. Remove it unless this is a deliberate,
+        reviewed security test.
+      references:
+        - https://attack.mitre.org/techniques/T1567/
+        - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+    pattern-regex: |-
+      (?x)
+        (?<![A-Za-z0-9_-])(?:[Ww][Ee][Bb][Hh][Oo][Oo][Kk]\.[Ss][Ii][Tt][Ee]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Bb][Ii][Nn]\.[Cc][Oo][Mm]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Bb][Ii][Nn]\.[Nn][Ee][Tt]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Cc][Aa][Tt][Cc][Hh][Ee][Rr]\.[Cc][Oo][Mm]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Ii][Nn][Ss][Pp][Ee][Cc][Tt][Oo][Rr]\.[Cc][Oo][Mm]|[Cc][Aa][Nn][Aa][Rr][Yy][Tt][Oo][Kk][Ee][Nn][Ss]\.[Cc][Oo][Mm]|[Cc][Aa][Nn][Aa][Rr][Yy][Tt][Oo][Kk][Ee][Nn][Ss]\.[Nn][Ee][Tt]|[Cc][Aa][Nn][Aa][Rr][Yy][Tt][Oo][Kk][Ee][Nn][Ss]\.[Oo][Rr][Gg]|[Oo][Aa][Ss][Tt][Ii][Ff][Yy]\.[Cc][Oo][Mm]|[Bb][Uu][Rr][Pp][Cc][Oo][Ll][Ll][Aa][Bb][Oo][Rr][Aa][Tt][Oo][Rr]\.[Nn][Ee][Tt]|[Oo][Aa][Ss][Tt]\.[Pp][Rr][Oo]|[Oo][Aa][Ss][Tt]\.[Ll][Ii][Vv][Ee]|[Oo][Aa][Ss][Tt]\.[Ss][Ii][Tt][Ee]|[Oo][Aa][Ss][Tt]\.[Oo][Nn][Ll][Ii][Nn][Ee]|[Oo][Aa][Ss][Tt]\.[Ff][Uu][Nn]|[Oo][Aa][Ss][Tt]\.[Mm][Ee]|[Dd][Nn][Ss][Ll][Oo][Gg]\.[Cc][Nn]|[Cc][Ee][Yy][Ee]\.[Ii][Oo])(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])
+      | ://(?:(?:[A-Za-z0-9_.-]{1,60}|\$\{?[A-Za-z_]\w{0,40}\}?|\$\([^\n)]{1,60}\)|`[^\n`]{1,60}`)\.)?[Ii][Nn][Tt][Ee][Rr][Aa][Cc][Tt]\.[Ss][Hh](?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])
+      | (?<![\w./-])(?:[A-Za-z0-9_.-]{1,60}|\$\{?[A-Za-z_]\w{0,40}\}?|\$\([^\n)]{1,60}\)|`[^\n`]{1,60}`)\.[Ii][Nn][Tt][Ee][Rr][Aa][Cc][Tt]\.[Ss][Hh](?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])

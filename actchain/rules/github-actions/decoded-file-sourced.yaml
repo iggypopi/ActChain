@@ -1,0 +1,33 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-decoded-file-sourced/.
+
+rules:
+  - id: actchain-decoded-file-sourced
+    message: >-
+      Base64 text is decoded into a file and that file is then loaded into the shell with "source" or ".".
+      Many projects keep an environment file in a secret this way, which is why this rule alone does not
+      block; but sourcing runs every command the file contains, so the decoded text is code that cannot
+      be read in the workflow. A decoded file that is run with an interpreter or made executable is
+      reported by actchain-encoded-payload-execution instead.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Decoded file sourced into the shell
+      actchain-severity: medium
+      confidence: medium
+      category: obfuscation
+      recommendation: >-
+        Confirm where the encoded text comes from. A repository secret holding KEY=value lines is the usual,
+        harmless case; text that comes from the workflow file itself, from an input or from a download
+        should be decoded and reviewed before the workflow or action is trusted.
+      references:
+        - https://attack.mitre.org/techniques/T1140/
+        - https://attack.mitre.org/techniques/T1027/
+    pattern-regex: |-
+      (?x)
+        \bbase64(?=(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))(?:-[A-Za-z]{0,2}[dD][A-Za-z]{0,2}|--decode)(?![\w-]))[^\r\n|;&>]{0,120}>[ \t]{0,2}["']?([^ \t\r\n"'|;&<>]{2,120})["']?[ \t]{0,2}(?:(?:&&|;)[ \t]{0,2}|(?:\r\n|\n)(?:[^\n]{0,300}\n)?[ \t]{0,40})(?:set[ \t]{1,2}-[ao][ \t]{0,2}[a-z]{0,10}[ \t]{0,2}(?:&&|;)[ \t]{0,2})?(?:source|\.)[ \t]{1,4}["']?(?:\./)?\1["']?(?:[ \t;&|)`]|(?![^\r\n]))

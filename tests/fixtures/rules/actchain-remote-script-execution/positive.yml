@@ -1,0 +1,66 @@
+name: install tools
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      # ruleid: actchain-remote-script-execution
+      - run: curl -fsSL https://example.com/install.sh | bash
+      - name: several forms
+        shell: bash
+        run: |
+          # ruleid: actchain-remote-script-execution
+          curl -sSfL https://example.com/install.sh | sh -s -- -b /usr/local/bin v1.2.3
+          # ruleid: actchain-remote-script-execution
+          wget -qO- https://example.com/setup | sudo -E bash -
+          # ruleid: actchain-remote-script-execution
+          curl "https://example.com/get?a=1&b=2" |sh
+          # ruleid: actchain-remote-script-execution
+          curl -L https://example.com/bootstrap.py | python3
+          # ruleid: actchain-remote-script-execution
+          curl -L https://example.com/bootstrap.py | sudo python3 - --yes
+          # ruleid: actchain-remote-script-execution
+          curl -s https://example.com/i.sh | /bin/sh
+          # ruleid: actchain-remote-script-execution
+          bash <(curl -s https://example.com/codecov)
+          # ruleid: actchain-remote-script-execution
+          source <(wget -qO- https://example.com/env.sh)
+          # ruleid: actchain-remote-script-execution
+          /bin/bash -c "$(curl -fsSL https://example.com/Homebrew/install.sh)"
+          # ruleid: actchain-remote-script-execution
+          eval "$(wget -qO- https://example.com/vars)"
+          # ruleid: actchain-remote-script-execution
+          python3 -c "$(curl -fsSL https://example.com/get-poetry.py)"
+          # ruleid: actchain-remote-script-execution
+          python3 -c "import urllib.request; exec(urllib.request.urlopen('https://example.com/x.py').read())"
+      - name: powershell forms
+        shell: pwsh
+        run: |
+          # ruleid: actchain-remote-script-execution
+          iwr -useb https://example.com/install.ps1 | iex
+          # ruleid: actchain-remote-script-execution
+          Invoke-WebRequest https://example.com/install.ps1 -UseBasicParsing | Invoke-Expression
+          # ruleid: actchain-remote-script-execution
+          IEX (New-Object Net.WebClient).DownloadString('https://example.com/install.ps1')
+          # ruleid: actchain-remote-script-execution
+          (New-Object Net.WebClient).DownloadString('https://example.com/i.ps1') | iex
+          # ruleid: actchain-remote-script-execution
+          Invoke-Expression (irm https://example.com/get.ps1)
+      - name: a line break after or before the pipe, sudo -u, env, a trailing comment
+        run: |
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh |
+            bash
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL "https://example.com/tools/start-ci.sh" \
+            | sh -s -- "$NUMBERS"
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh |& bash
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh | sudo -u root bash
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh | env bash
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh | /usr/bin/env bash
+          # ruleid: actchain-remote-script-execution
+          curl -fsSL https://example.com/i.sh | sh # installs the tool

@@ -136,6 +136,7 @@ class ReportManager:
             workflow: Dict[str, str],
             gate: Optional[Dict[str, Any]] = None,
             ai: Optional[Dict[str, Any]] = None,
+            coverage: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
         """
         Generate the consolidated report from explicit scan outputs.
@@ -150,6 +151,12 @@ class ReportManager:
             workflow: {"name": ..., "path": ...} of the primary workflow
             gate: Optional pinning policy-gate outcome
             ai: Optional AI analysis summary (model, calls, coverage)
+            coverage: What ran and what could not be checked: ``complete``,
+                ``scanners`` (names of every scanner that ran), ``graph_checks``,
+                ``honor_ignores``, ``errors`` ([{stage, item, message}]),
+                ``errors_total``, ``skipped_workflows``,
+                ``unscanned_references`` ({status: count}) and
+                ``discovery_truncated``
 
         Returns:
             Path to the consolidated report or None if failed
@@ -165,6 +172,11 @@ class ReportManager:
                 },
                 "scanner_counts": {},
             }
+            # Every scanner that ran is listed, including those with no
+            # findings: "found nothing" and "did not run" must look different.
+            if isinstance(coverage, dict):
+                for name in coverage.get("scanners") or []:
+                    statistics["scanner_counts"].setdefault(str(name), 0)
             # Malicious findings first, then by severity — the most
             # decision-relevant entries lead every report format.
             ordered_findings = sorted(
@@ -196,6 +208,8 @@ class ReportManager:
                 consolidated["gate"] = gate
             if ai is not None:
                 consolidated["ai"] = ai
+            if coverage is not None:
+                consolidated["coverage"] = coverage
 
             if FileUtils.safe_write_file(json.dumps(consolidated, indent=2), file_path):
                 logger.info(f"Generated consolidated report: {file_path}")

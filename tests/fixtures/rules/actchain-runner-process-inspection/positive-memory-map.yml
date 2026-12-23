@@ -1,0 +1,60 @@
+name: memory maps
+on: workflow_dispatch
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      # The lines below are reported by this rule ONLY: none of them refers to
+      # the memory of a process outside a comment, so neither
+      # actchain-runner-memory-access (critical, malicious) nor
+      # actchain-runner-memory-reference (high) may fire. The first group is taken
+      # from public workflows that check which library a process has loaded.
+      - name: memory map checks from real workflows
+        run: |
+          # ruleid: actchain-runner-process-inspection
+          if ! docker exec saga grep -q libnetty_transport_native_epoll_x86_64 /proc/1/maps; then
+            # ruleid: actchain-runner-process-inspection
+            docker exec saga grep -o 'libnetty[a-z0-9_]*' /proc/1/maps || echo "no netty native mapped"
+          fi
+          # ruleid: actchain-runner-process-inspection
+          if grep -F "libjemalloc" /proc/$PID_A/maps >/dev/null 2>&1; then echo "jemalloc loaded"; fi
+          # ruleid: actchain-runner-process-inspection
+          if ! grep -F "$JEMALLOC_PATH" /proc/$PID/maps >/dev/null; then exit 1; fi
+          # ruleid: actchain-runner-process-inspection
+          core=$(grep -m 1 -o '/[^ ]*/libxkbcommon\.so[^ ]*' "/proc/$pid/maps" || true)
+          # ruleid: actchain-runner-process-inspection
+          x11=$(grep -m 1 -o '/[^ ]*/libxkbcommon-x11\.so[^ ]*' "/proc/$pid/maps" || true)
+          # ruleid: actchain-runner-process-inspection
+          loaded=$(grep -l "$pty" /proc/[0-9]*/maps 2> /dev/null | head -1 || true)
+          # ruleid: actchain-runner-process-inspection
+          M=$(grep -c omnisteam "/proc/$P/maps" 2>/dev/null || true)
+          # ruleid: actchain-runner-process-inspection
+          echo "   steamclient mapped: $(grep -c steamclient "/proc/$P/maps" 2>/dev/null || true)"
+      - name: other ways of reading a memory map
+        run: |
+          # ruleid: actchain-runner-process-inspection
+          sudo cat /proc/$PID/maps | grep -E 'rw-p' > /tmp/regions
+          # ruleid: actchain-runner-process-inspection
+          cat /proc/$$/maps
+          # ruleid: actchain-runner-process-inspection
+          grep -q jemalloc /proc/$(pidof redis-server)/maps
+          # ruleid: actchain-runner-process-inspection
+          python3 -c "import os; print(open(f'/proc/{os.getpid()}/maps').read())"
+          # ruleid: actchain-runner-process-inspection
+          node -e "console.log(require('fs').readFileSync('/proc/'+process.pid+'/maps','utf8'))"
+          cat > maps.c <<'EOF'
+          # ruleid: actchain-runner-process-inspection
+          snprintf(path, sizeof(path), "/proc/%d/maps", getpid());
+          # ruleid: actchain-runner-process-inspection
+          maps = open(os.path.join('/proc', str(os.getpid()), 'maps')).read()
+          EOF
+      - name: the memory of a process named on a comment line
+        run: |
+          # ruleid: actchain-runner-process-inspection
+          # Background: CVE-2025-30066 dumped /proc/$PID/mem of the runner; we harden against that below
+          # ruleid: actchain-runner-process-inspection
+          # the payload ran: sudo cat /proc/$PID/mem | grep -a secret
+            # ruleid: actchain-runner-process-inspection
+            # open(f"/proc/{pid}/mem", "rb") is what memdump.py did
+          # ruleid: actchain-runner-process-inspection
+          # the expression was: grep -aoE '"[^"]+":\{"value":"[^"]*","isSecret":true\}'

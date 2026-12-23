@@ -305,7 +305,7 @@ class TestCreatePinningPr:
             create_pinning_pr(FakeClient(repo), make_plan(), "t", "b")
         message = str(excinfo.value)
         assert "403" in message
-        assert ("the token needs contents:write and pull-requests:write "
+        assert ("the token needs contents:write, pull-requests:write and workflows:write "
                 "permissions on the repository") in message
 
     def test_404_on_create_pull_gets_permissions_hint(self):

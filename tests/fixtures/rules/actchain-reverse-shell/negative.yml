@@ -1,0 +1,37 @@
+name: integration tests
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+    steps:
+      - name: wait for services (bash network redirections used as port probes)
+        run: |
+          until (echo > /dev/tcp/localhost/5432) >/dev/null 2>&1; do sleep 1; done
+          timeout 1 bash -c '</dev/tcp/127.0.0.1/8080' 2>/dev/null
+          timeout 1 bash -c "cat < /dev/null > /dev/tcp/localhost/6379" 2>&1
+          exec 3<>/dev/tcp/127.0.0.1/8080 && echo "port open"
+          nc -z localhost 5432
+          nc -zv 127.0.0.1 6379
+          while ! nc -z localhost 9200; do sleep 1; done
+          echo PING | nc -w 1 localhost 6379
+      - name: ordinary shell use
+        run: |
+          bash -i -c 'echo interactive-rc-loaded'
+          sh -c 'make test' 2>&1 | tee test.log
+          mkfifo /tmp/pipe && tee /tmp/pipe < build.log > /dev/null &
+          socat TCP-LISTEN:8080,fork TCP:localhost:80 &
+          socat - UNIX-CONNECT:/var/run/docker.sock
+          telnet localhost 25 < smtp-script.txt
+          while read line; do echo "$line"; done < file.txt
+      - name: python that uses sockets normally
+        run: |
+          python3 -c 'import socket; s=socket.create_connection(("localhost",8080)); print(s.recv(16))'
+          python3 -c 'import os; os.dup2(2, 1); print("to stderr")'
+      - name: log redirection and port probes
+        run: |
+          python3 -c "import os; log=open('out.log','w'); os.dup2(log.fileno(), 1); os.dup2(log.fileno(), 2); os.execvp('make',['make','test'])"
+          bash -ic 'nvm use 20; until (echo > /dev/tcp/localhost/3000) 2>/dev/null; do sleep 1; done'
+          mkfifo /tmp/log; tee build.log < /tmp/log & make > /tmp/log 2>&1

@@ -92,7 +92,7 @@ class TestConsolidatedReport:
         assert data["dependencies"][0]["name"] == "a/b@v1"
         assert data["statistics"]["dependency_counts"]["total"] == 1
         assert data["statistics"]["scanner_counts"]["OpenGrep Scanner"] == 1
-        assert data["meta"]["report_version"] == "1.1"
+        assert data["meta"]["report_version"] == "1.2"
 
     def test_unknown_severity_counts_as_low(self, manager):
         data = self._generate(manager, [{"title": "x", "severity": "weird",

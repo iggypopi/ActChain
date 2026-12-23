@@ -1,0 +1,37 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-checkout-token-readback/.
+
+rules:
+  - id: actchain-checkout-token-readback
+    message: >-
+      A command reads the credential that actions/checkout stores in the repository's git configuration
+      (the http.<url>.extraheader AUTHORIZATION value), reads .git/config, or asks git's credential helper
+      for the stored credential. That value is the job's GITHUB_TOKEN or a personal access token. Some
+      workflows do this to reuse the token for submodules; it is also how a malicious step obtains a token
+      it was never given.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Git credentials read back from the checkout
+      actchain-severity: medium
+      confidence: medium
+      category: credential-access
+      recommendation: >-
+        Check where the value goes after it is read. Pass tokens explicitly through inputs or environment
+        variables, and set persist-credentials: false on actions/checkout when later steps do not need git
+        access.
+      references:
+        - https://attack.mitre.org/techniques/T1552/001/
+        - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+    pattern-regex: |-
+      (?x)
+        (?<![\w.-])git[ \t]{1,4}(?:-C[ \t]{1,4}[^ \t\n]{1,80}[ \t]{1,4})?config[ \t]{1,4}(?!(?:unset|set|rename-section|remove-section|edit)(?![\w-]))(?![^\n|;&\#]{0,120}--(?:unset|add|replace-all|name-only))[^\n|;&]{0,120}[Ee][Xx][Tt][Rr][Aa][Hh][Ee][Aa][Dd][Ee][Rr]["']?[ \t]{0,2}(?:[)|;&`\#]|(?![^\r\n]))
+      | (?<![\w.-])git[ \t]{1,4}(?:-C[ \t]{1,4}[^ \t\n]{1,80}[ \t]{1,4})?config[ \t]{1,4}(?![^\n|;&\#]{0,120}--name-only)(?:-[-\w=]{1,20}[ \t]{1,4})?(?:-[-\w=]{1,20}[ \t]{1,4})?(?:--get(?:-all|-regexp|-urlmatch)?|get)(?![\w-])[^\n|;&]{0,120}[Ee][Xx][Tt][Rr][Aa][Hh][Ee][Aa][Dd][Ee][Rr]
+      | (?<![\w.-])git[ \t]{1,4}(?:-C[ \t]{1,4}[^ \t\n]{1,80}[ \t]{1,4})?config[ \t]{1,4}(?:-[-\w=]{1,20}[ \t]{1,4})?(?:-[-\w=]{1,20}[ \t]{1,4})?(?:--list|-l|list)(?![\w-])[^\n;&]{0,80}(?:[Ee][Xx][Tt][Rr][Aa][Hh][Ee][Aa][Dd][Ee][Rr]|[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])
+      | (?<![\w.-])(?:cat|base64|grep|strings|xxd|head|tail|less|more)[ \t][^\n|;&>]{0,80}\.git/config(?![\w.-])
+      | (?:(?<![^\n])[ \t]{0,40}(?:-[ \t]{1,3})?(?:run:[ \t]{1,4})?|[;&|({][ \t]{0,4}|=`|\b(?:then|do|else|if|while|until|sudo|exec|eval|time|xargs)[ \t]{1,4})(?:/usr(?:/local)?/bin/)?git[ \t]{1,4}credential[ \t]{1,4}fill(?![\w-])

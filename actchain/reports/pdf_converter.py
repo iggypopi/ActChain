@@ -228,6 +228,7 @@ class PDFReportGenerator:
         self._render_severity_table(statistics)
         self._render_scanners_and_ai(statistics, data)
         self._render_malicious_banner(findings)
+        self._render_coverage(data)
         self._render_gate_verdict(data)
 
     def _render_severity_table(self, statistics: Dict[str, Any]) -> None:
@@ -340,8 +341,78 @@ class PDFReportGenerator:
                              style='I', indent=2.0)
         self._render_pin_plan_summary(gate)
 
+    def _render_coverage(self, data: Dict[str, Any]) -> None:
+        """Say what ran and what could not be checked (when the report has it).
+
+        Args:
+            data: Parsed consolidated report (for the ``coverage`` section).
+        """
+        coverage = _as_dict(data.get('coverage'))
+        if not coverage:
+            return
+
+        pdf = self._pdf
+        graph = _as_dict(coverage.get('graph_checks'))
+        complete = coverage.get('complete') is True
+        self._write_heading('Coverage' if complete else 'Coverage - INCOMPLETE', space_before=5.0)
+
+        scanners = ', '.join(_safe(name, NAME_LIMIT) for name in _as_list(coverage.get('scanners'))[:12])
+        self._write_line(f'Scanners: {scanners or "none"}')
+        if graph.get('enabled') is False:
+            self._write_line('Graph checks: disabled (--no-graph-checks)')
+        else:
+            ran = ', '.join(_safe(name, NAME_LIMIT) for name in _as_list(graph.get('ran'))[:12])
+            self._write_line(f'Graph checks: {ran or "none completed"}')
+        if coverage.get('honor_ignores') is True:
+            self._write_line("Inline ignore comments in the repository's own workflows were honoured.")
+        if complete:
+            return
+
+        problems: List[str] = []
+        expected = _as_list(graph.get('expected'))
+        ran_names = _as_list(graph.get('ran'))
+        missing = [name for name in expected if name not in ran_names]
+        if missing:
+            problems.append('graph check(s) did not complete: '
+                            + ', '.join(_safe(name, NAME_LIMIT) for name in missing[:8]))
+        skipped = _as_list(coverage.get('skipped_workflows'))
+        if skipped:
+            problems.append(f'{len(skipped)} workflow(s) could not be fetched or parsed')
+        for status, count in sorted(_as_dict(coverage.get('unscanned_references')).items(),
+                                    key=lambda item: str(item[0])):
+            problems.append(f'{_safe(count, 12)} reference(s) not scanned ({_safe(status, 40)})')
+        errors = _as_list(coverage.get('errors'))
+        for error in errors[:MAX_GATE_REASONS]:
+            entry = _as_dict(error)
+            problems.append(f"{_safe(entry.get('stage', ''), 60)} - {_safe(entry.get('item', ''), 120)}: "
+                            f"{_safe(entry.get('message', ''), 240)}")
+        hidden = len(errors) - MAX_GATE_REASONS
+        if hidden > 0:
+            problems.append(f'... and {hidden} more error(s) - see the JSON report.')
+
+        pdf.set_text_color(*_SEVERITY_COLORS['critical'])
+        self._write_line('Not checked - absence of findings does not mean clean:', style='B')
+        pdf.set_text_color(0, 0, 0)
+        for problem in problems:
+            self._write_line(f'- {problem}', indent=2.0)
+
+    def _render_gate_notes(self, gate: Dict[str, Any]) -> None:
+        """Counts that qualify the verdict: remediated and residual findings."""
+        for key, text in (
+            ('excluded_findings', 'unpinned-action finding(s) excluded (the pinning PR fixes them)'),
+            ('residual_findings', 'finding(s) about mutable references inside third-party actions, '
+                                  'which pinning does not freeze'),
+        ):
+            value = gate.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                self._write_line(f'{value} {text}', indent=2.0)
+        if gate.get('honor_ignores') is True:
+            self._write_line("Inline ignore comments in the repository's own workflows were "
+                             "honoured (--honor-ignores).", indent=2.0)
+
     def _render_pin_plan_summary(self, gate: Dict[str, Any]) -> None:
         """One line summarizing the computed pin plan (details in the JSON)."""
+        self._render_gate_notes(gate)
         plan = _as_dict(gate.get('pin_plan'))
         if not plan:
             return

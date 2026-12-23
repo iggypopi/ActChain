@@ -1,0 +1,23 @@
+name: notify
+on: push
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: scripts and hosts with similar names
+        run: |
+          ./scripts/interact.sh --batch
+          bash ci/interact.sh
+          chmod +x interact.sh && ./interact.sh
+          curl -s -X POST -H 'Content-type: application/json' --data '{"text":"done"}' "$SLACK_WEBHOOK_URL"
+          curl -s https://hooks.slack.com/services/T000/B000/XXXX -d '{"text":"done"}'
+          curl -s https://toast.fun/api
+          curl -s https://mywebhook.sites.example.com/hook
+          curl -s https://example.com/webhook/site/1
+          echo "breakfast.pro and coast.live are unrelated names"
+      - name: names that only resemble a listed host
+        run: |
+          bash ./ci.interact.sh
+          sh scripts/interact.sh --batch
+          curl https://webhook.site.example.com/hook
+          echo see requestbin.computing.example

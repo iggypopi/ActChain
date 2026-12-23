@@ -1,0 +1,41 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-encoded-payload-execution/.
+
+rules:
+  - id: actchain-encoded-payload-execution
+    message: >-
+      Text is decoded (base64, hex, compression) and the result is executed: piped into an interpreter,
+      evaluated, written to a file that is then run, or passed to PowerShell as an encoded command.
+      Encoding the code that runs has no build purpose; it hides the behaviour from review and is how
+      payloads were delivered in compromised actions.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Encoded payload decoded and executed
+      actchain-severity: high
+      confidence: high
+      category: obfuscation
+      recommendation: >-
+        Decode the payload and review exactly what it runs before trusting this workflow or action.
+        Legitimate steps keep their commands in plain text.
+      references:
+        - https://attack.mitre.org/techniques/T1027/
+        - https://attack.mitre.org/techniques/T1140/
+        - https://github.com/advisories/GHSA-qmg3-hpqr-gqvc
+    pattern-regex: |-
+      (?x)
+        \bbase64(?=(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))(?:-[A-Za-z]{0,2}[dD][A-Za-z]{0,2}|--decode)(?![\w-]))[^\r\n|;]{0,120}(?:(?:\r\n|\n)[ \t]{0,40})?(?:\|[ \t]{0,4}(?:gunzip|zcat|gzip|xz|bunzip2|bzip2|zstd|rev|tr|xxd)(?![\w.-])[^\r\n|;]{0,60})?\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))|(?:python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell)(?![\w.-])(?![ \t]{1,4}(?:-[^ \t\r\n]|[^ \t\r\n;&|)"'`<>\#-])))
+      | (?<![\w.-])(?:xxd[ \t]{1,4}-[a-z]{0,2}r(?![\w-])|openssl[ \t]{1,4}(?:enc|base64)(?=[ \t](?:[^\r\n|;]{0,80}[ \t])?-d(?![\w-])))[^\r\n|;]{0,120}(?:(?:\r\n|\n)[ \t]{0,40})?\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))|(?:python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell)(?![\w.-])(?![ \t]{1,4}(?:-[^ \t\r\n]|[^ \t\r\n;&|)"'`<>\#-])))
+      | (?<![\w.-])(?:(?:(?:ba|z|da|k)?sh|source|\.)[ \t]{1,4}(?:-[a-z]{1,4}[ \t]{1,4})?<\(|(?:(?:(?:ba|z|da|k)?sh|python[0-9.]{0,4})[ \t]{1,4}-[a-z]{1,4}(?<=c)|eval)[ \t]{1,4}\\?["']?(?:\$\(|`))(?![^\n)`]{0,200}\bsecrets\.)[^\n)`]{0,200}\bbase64[ \t]{1,4}(?:-[A-Za-z]{0,2}[dD][A-Za-z]{0,2}|--decode)(?![\w-])
+      | \bbase64(?=(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))-[-\w=]{1,20})?(?:[ \t]{1,4}|\$(?:\{IFS\}|IFS))(?:-[A-Za-z]{0,2}[dD][A-Za-z]{0,2}|--decode)(?![\w-]))[^\r\n|;&>]{0,120}>[ \t]{0,2}["']?([^ \t\r\n"'|;&<>]{2,120})["']?[ \t]{0,2}(?:(?:&&|;)[ \t]{0,2}|(?:\r\n|\n)(?:[^\n]{0,300}\n)?[ \t]{0,40})(?:[A-Za-z_]\w{0,30}=["']?(?:\$\(|`)[ \t]{0,2})?(?:sudo[ \t]{1,4})?(?:(?:(?:ba|z|da|k)?sh|p(?:ython[0-9.]{0,4}|erl|hp|wsh)|ruby|node|chmod[ \t]{1,4}(?:[ua]?\+x|[0-7]?[1357][0-7][0-7]))[ \t]{1,4}(?:-[-\w]{1,12}[ \t]{1,4})?["']?(?:\./)?\1|["']?\./\1|(?=["']?[^ \t\r\n"'/]{0,80}/)["']?\1)["']?(?:[ \t;&|)`]|(?![^\r\n]))
+      | \b(?:exec|eval)\([^\n]{0,80}(?:b64decode|a2b_base64|a2b_hex|bytes\.fromhex|unhexlify|marshal\.loads|zlib\.decompress|codecs\.decode)\(
+      | (?:\beval|Function)\([^\n]{0,60}(?:atob\(|Buffer\.from\()
+      | \beval[ \t(]{1,3}[^\n]{0,40}(?:decode_base64|[Dd]ecode64|base64_decode|gzinflate|str_rot13)
+      | (?<![\w.-])(?:[Pp][Oo][Ww][Ee][Rr][Ss][Hh][Ee][Ll][Ll]|[Pp][Ww][Ss][Hh])(?:\.[Ee][Xx][Ee])?(?:[ \t][^\n|;]{0,80})?[ \t][-/][Ee][AaCcDdEeMmNnOo]{0,13}[ \t]{1,4}["']?(?:[A-Za-z0-9+/][AQgw][AB][A-Za-z0-9+/]A[A-H][A-Za-z0-9+/]A){2}
+      | (?<![\w.-])(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)[ \t(][^\n|;]{0,100}FromBase64String
+      | FromBase64String[^\n|;]{0,200}\|[ \t]{0,4}(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)(?![\w.-])

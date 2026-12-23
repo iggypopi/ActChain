@@ -1,0 +1,23 @@
+name: e2e
+on: push
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s -X POST http://127.0.0.1:8080/api/login -d 'user=test&pass=test'
+          curl -s -d '{"a":1}' http://localhost:3000/items
+          curl -s -X PUT http://10.0.0.12:9200/index -d '{}'
+          curl -s -F "f=@report.xml" http://192.168.1.20/upload
+          curl -sT build.tgz http://172.17.0.2:8081/repository/raw/build.tgz
+          curl -s -d @body.json http://0.0.0.0:8000/hook
+          curl -fsSL http://203.0.113.50/tool.tar.gz -o tool.tar.gz
+          curl -s https://203.0.113.50.nip.io/health
+          curl -s -d "v=1.2.3.4" https://api.example.com/version
+          curl -s -X POST https://api.example.com/v1/deploy -d "ref=$GITHUB_SHA"
+          wget -q http://198.51.100.23/pkg.deb
+          ping -c 1 8.8.8.8
+      - name: wget options that are not uploads
+        run: |
+          wget -T 30 http://203.0.113.9/tool.tgz
+          wget -nd http://203.0.113.9/tool.tgz

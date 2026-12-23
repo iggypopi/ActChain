@@ -7,7 +7,7 @@ Resolver for GitHub Actions, handling references and composite actions.
 
 import logging
 import re
-from typing import Any, Dict, Optional, Set, TYPE_CHECKING
+from typing import Any, Dict, Optional, Set, Tuple, TYPE_CHECKING
 
 from ..constants import (
     ACTION_REF_PATTERN,
@@ -17,6 +17,8 @@ from ..constants import (
     MAX_TRAVERSAL_NODES,
     USES_PATTERN,
 )
+
+from .refs import LOCAL_PREFIX, REPO_RELATIVE_NOTE, REPO_RELATIVE_PREFIX, normalize_local_path
 
 if TYPE_CHECKING:
     from .github_client import GitHubClient
@@ -42,6 +44,8 @@ class ActionResolver:
         self.github_client = github_client
         self.deep_scan = deep_scan
         self.action_cache: Dict[str, Any] = {}
+        self._failure_reasons: Dict[str, str] = {}
+        self._dependency_problems: Dict[str, str] = {}
 
     def resolve_action(self, action_ref: str) -> Optional[Dict[str, Any]]:
         """
@@ -70,12 +74,17 @@ class ActionResolver:
             self.action_cache[action_ref] = action_data
             return action_data
 
-        # Handle local actions (skip for now)
-        if action_ref.startswith('./'):
-            logger.debug(f"Skipping local action: {action_ref}")
-            action_data = self._create_local_action_data(action_ref)
+        if action_ref.startswith(LOCAL_PREFIX):
+            action_data = self._resolve_local_action(action_ref)
             self.action_cache[action_ref] = action_data
             return action_data
+
+        if action_ref.startswith(REPO_RELATIVE_PREFIX):
+            # Not guessed at: neither read as a local path nor tried as a
+            # remote reference. It stays unresolved under its own name.
+            self._failure_reasons[action_ref] = REPO_RELATIVE_NOTE
+            self.action_cache[action_ref] = None
+            return None
 
         # Ensure action reference has a version
         normalized_ref = self._normalize_action_reference(action_ref)
@@ -123,7 +132,15 @@ class ActionResolver:
 
         # Real dependencies declared in the action definition itself.
         dependencies.update(self._extract_composite_dependencies(action_type, content))
-        dependencies.update(self._extract_uses_dependencies(content))
+        walked, problem = self._walk_uses(content)
+        dependencies.update(walked)
+        # An incomplete walk is recorded, never only logged: references in
+        # the part that was not visited were not followed or scanned.
+        if isinstance(action_ref, str):
+            if problem:
+                self._dependency_problems[action_ref] = problem
+            else:
+                self._dependency_problems.pop(action_ref, None)
 
         # Heuristic, opt-in sources. These are not declared dependencies and
         # come (partly) from attacker-controllable prose, so they are gated
@@ -198,18 +215,90 @@ class ActionResolver:
             }
         }
 
-    def _create_local_action_data(self, action_ref: str) -> Dict[str, Any]:
-        """Create action data for local actions."""
-        logger.debug(f"{action_ref} is a local action")
-        return {
-            "ref": action_ref,
-            "type": "local",
-            "content": {
-                "runs": {
-                    "using": "local"
-                }
-            }
-        }
+    def _resolve_local_action(self, action_ref: str) -> Optional[Dict[str, Any]]:
+        """
+        Read a local action (``./path``) from the scanned repository.
+
+        Returns:
+            Its action data, or None when the path is not usable or the
+            definition cannot be read. There is no stand-in: a local action
+            that was not read was not scanned.
+        """
+        if normalize_local_path(action_ref) is None:
+            self._failure_reasons[action_ref] = (
+                "not a usable local action path (a plain relative path that stays inside "
+                "the repository is required)")
+            return None
+
+        fetch = getattr(self.github_client, 'get_local_action_content', None)
+        if fetch is None:
+            self._failure_reasons[action_ref] = "local actions cannot be read with this client"
+            return None
+
+        action_data = fetch(action_ref)
+        if action_data:
+            logger.info("Successfully resolved a local action")
+        else:
+            logger.warning("Failed to resolve a local action")
+        return action_data
+
+    def failure_reason(self, action_ref: str) -> str:
+        """
+        Why :meth:`resolve_action` returned nothing for ``action_ref``.
+
+        Args:
+            action_ref: The reference as passed to :meth:`resolve_action`
+
+        Returns:
+            A short explanation, or '' when none is known
+        """
+        own = self._failure_reasons.get(action_ref)
+        if own:
+            return own
+        client_reason = getattr(self.github_client, 'failure_reason', None)
+        if client_reason is None:
+            return ''
+        for key in (action_ref, self._normalize_action_reference(action_ref)):
+            reason = client_reason(key)
+            if reason:
+                return str(reason)
+        return ''
+
+    def dependency_problem(self, action_data: Any) -> str:
+        """
+        Why the last :meth:`get_action_dependencies` call for an action may be incomplete.
+
+        Args:
+            action_data: The action data that was passed to
+                :meth:`get_action_dependencies`
+
+        Returns:
+            A short explanation when the definition could not be walked in
+            full (references in it may have been missed), '' otherwise
+        """
+        action_ref = action_data.get('ref') if isinstance(action_data, dict) else None
+        if not isinstance(action_ref, str):
+            return ''
+        return self._dependency_problems.get(action_ref, '')
+
+    def local_path_missing(self, action_ref: str) -> bool:
+        """
+        Whether a local action was not resolved because its path does not exist.
+
+        Args:
+            action_ref: The local reference as passed to :meth:`resolve_action`
+
+        Returns:
+            True only when the client established that the path is absent
+            from the scanned repository; False otherwise
+        """
+        check = getattr(self.github_client, 'local_path_missing', None)
+        if check is None:
+            return False
+        try:
+            return check(action_ref) is True
+        except Exception:  # noqa: BLE001 - only refines the wording of a note
+            return False
 
     def _normalize_action_reference(self, action_ref: str) -> str:
         """Normalize action reference by adding default version if missing."""
@@ -219,40 +308,56 @@ class ActionResolver:
         return action_ref
 
     def _extract_composite_dependencies(self, action_type: str, content: Dict[str, Any]) -> Set[str]:
-        """Extract dependencies from composite action steps."""
-        dependencies = set()
+        """
+        Extract the ``uses:`` of every step under ``runs.steps``.
 
-        if action_type == 'composite':
-            logger.debug("Extracting dependencies from composite action")
-            runs_config = content.get('runs', {})
-            if not isinstance(runs_config, dict):
-                return dependencies
-            steps = runs_config.get('steps', [])
+        The declared type is deliberately not consulted: the runner reads
+        ``runs.using`` without regard to letter case, and a definition whose
+        type this code does not recognise can still have steps. Whenever
+        ``runs.steps`` is a list, its steps' references are dependencies.
+        """
+        dependencies: Set[str] = set()
 
-            if isinstance(steps, list):
-                for step in steps:
-                    if isinstance(step, dict) and 'uses' in step:
-                        action_uses = step['uses']
-                        if isinstance(action_uses, str) and not action_uses.startswith('./'):
-                            logger.debug(f"Found dependency in composite action: {action_uses}")
-                            dependencies.add(action_uses)
+        runs_config = content.get('runs') if isinstance(content, dict) else None
+        if not isinstance(runs_config, dict):
+            return dependencies
+        steps = runs_config.get('steps')
+        if not isinstance(steps, list):
+            return dependencies
+
+        for step in steps:
+            if isinstance(step, dict) and 'uses' in step:
+                action_uses = step['uses']
+                # Local references are followed too: inside any
+                # action they name a path in the calling repository.
+                if isinstance(action_uses, str) and action_uses.strip():
+                    dependencies.add(action_uses)
 
         return dependencies
 
     def _extract_uses_dependencies(self, content: Dict[str, Any]) -> Set[str]:
+        """Extract 'uses' fields from parsed action content (see :meth:`_walk_uses`)."""
+        return self._walk_uses(content)[0]
+
+    def _walk_uses(self, content: Any) -> Tuple[Set[str], str]:
         """
-        Extract 'uses' fields from parsed action content.
+        Collect every nested 'uses' value of parsed action content.
 
         The content is untrusted YAML. yaml.safe_load preserves anchors and
         aliases as shared (even self-referential) Python objects, so a naive
         recursive walk can be driven into exponential time or RecursionError
         by a small crafted file. This walker is iterative, visits each
         container once, and is bounded in depth and total node count.
+
+        Returns:
+            (references found, problem). ``problem`` is '' when the whole
+            structure was visited, otherwise a short explanation: the result
+            is then incomplete and the caller must record that.
         """
         uses_refs: Set[str] = set()
 
         if not isinstance(content, dict):
-            return uses_refs
+            return uses_refs, ''
 
         visited: Set[int] = set()
         stack = [(content, 0)]
@@ -279,8 +384,7 @@ class ActionResolver:
 
             if isinstance(node, dict):
                 for key, value in node.items():
-                    if (key == 'uses' and isinstance(value, str) and
-                            '/' in value and not value.startswith('./')):
+                    if key == 'uses' and isinstance(value, str) and '/' in value:
                         uses_refs.add(value)
                     elif isinstance(value, (dict, list)):
                         stack.append((value, depth + 1))
@@ -295,8 +399,12 @@ class ActionResolver:
                 f"limits (depth {MAX_TRAVERSAL_DEPTH} / {MAX_TRAVERSAL_NODES} nodes). "
                 "The file may be deliberately oversized; dependency extraction is incomplete."
             )
+            return uses_refs, (
+                "its definition is larger or more deeply nested than the dependency search "
+                f"covers ({MAX_TRAVERSAL_NODES} nodes, depth {MAX_TRAVERSAL_DEPTH}); "
+                "references in the part that was not searched were not followed or scanned")
 
-        return uses_refs
+        return uses_refs, ''
 
     def _get_known_dependencies(self, action_ref: str) -> Set[str]:
         """Get commonly co-used actions for popular actions (heuristic)."""
@@ -393,7 +501,8 @@ class ActionResolver:
 
         # Check Docker image security
         runs_config = content.get("runs", {})
-        if isinstance(runs_config, dict) and runs_config.get("using") == "docker":
+        using = runs_config.get("using") if isinstance(runs_config, dict) else None
+        if isinstance(using, str) and using.strip().lower() == "docker":
             image = runs_config.get("image", "")
             if isinstance(image, str):
                 if ":" not in image or image.rsplit(":", 1)[1] in ["latest", "master", "main"]:

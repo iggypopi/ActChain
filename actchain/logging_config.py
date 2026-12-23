@@ -219,8 +219,10 @@ class LoggingConfig:
     @staticmethod
     def _configure_third_party_loggers():
         """Configure third-party library loggers."""
-        # Reduce noise from third-party libraries
-        logging.getLogger('github').setLevel(logging.WARNING)
+        # Reduce noise from third-party libraries. PyGithub logs a WARNING
+        # each time it follows a redirect for a renamed repository; the
+        # repository-health check reports renames as findings instead.
+        logging.getLogger('github').setLevel(logging.ERROR)
         logging.getLogger('urllib3').setLevel(logging.WARNING)
         logging.getLogger('requests').setLevel(logging.WARNING)
 

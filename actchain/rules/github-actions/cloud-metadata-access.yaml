@@ -1,0 +1,37 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-cloud-metadata-access/.
+#
+# Host names are matched case-insensitively, so each letter is spelled as a
+# class ([Ww][Ee][Bb]...). In plain form the pattern lists:
+#   metadata.google.internal
+
+rules:
+  - id: actchain-cloud-metadata-access
+    message: >-
+      The file addresses a cloud instance metadata service (169.254.169.254, metadata.google.internal, the
+      ECS task endpoint and equivalents). On a self-hosted runner that service hands out the credentials
+      of the machine's cloud identity to any process that asks. Workflows written for self-hosted runners
+      sometimes query it for instance details; in a third-party action it is a way to take over the
+      runner's cloud role.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Cloud instance metadata service access
+      actchain-severity: medium
+      confidence: medium
+      category: credential-access
+      recommendation: >-
+        Confirm the request is needed and what is read. Prefer OIDC federation over instance credentials,
+        and require IMDSv2 with a hop limit of 1 on self-hosted runners.
+      references:
+        - https://attack.mitre.org/techniques/T1552/005/
+    pattern-regex: |-
+      (?x)
+        (?<![0-9.])(?<![Nn][Oo]_[Pp][Rr][Oo][Xx][Yy]=)(?:169\.254\.169\.254|169\.254\.170\.2|100\.100\.100\.200)(?![0-9])
+      | (?<![0-9A-Fa-f:])[Ff][Dd]00:[Ee][Cc]2::254(?![0-9A-Fa-f:])
+      | (?<![\w.-])[Mm][Ee][Tt][Aa][Dd][Aa][Tt][Aa]\.[Gg][Oo][Oo][Gg][Ll][Ee]\.[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll](?![\w-])

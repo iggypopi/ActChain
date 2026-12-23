@@ -1,0 +1,41 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-runner-memory-access/.
+
+rules:
+  - id: actchain-runner-memory-access
+    message: >-
+      This code reads another process's memory: a command or an open/read call takes /proc/<pid>/mem as
+      its input, or the expression that extracts the GitHub Actions runner's in-memory secret records
+      (the "isSecret":true pattern) is applied to a file, a pipe or a variable. That is the technique
+      used in the tj-actions/changed-files and reviewdog/action-setup compromises (CVE-2025-30066,
+      CVE-2025-30154) to extract every secret of the job, including ones the workflow never referenced.
+      No build, test or deployment step does this. Other references to /proc/<pid>/mem and gcore on the
+      runner process are reported by actchain-runner-memory-reference (high), and /proc/<pid>/maps by
+      actchain-runner-process-inspection (medium).
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Runner process memory read
+      actchain-severity: critical
+      confidence: high
+      category: malicious-behaviour
+      malicious: true
+      recommendation: >-
+        Treat the workflow or action as compromised: do not run it. If it has already run, rotate every
+        secret available to the affected jobs and review their logs for encoded output.
+      references:
+        - https://github.com/advisories/GHSA-mrrh-fwg8-r2c3
+        - https://www.cve.org/CVERecord?id=CVE-2025-30066
+        - https://github.com/advisories/GHSA-qmg3-hpqr-gqvc
+        - https://attack.mitre.org/techniques/T1003/007/
+    pattern-regex: |-
+      (?x)
+        (?<![^\n])(?![ \t]{0,200}(?:\#|(?:echo|printf)[ \t][^\n|;&]{0,200}isSecret))[^\n]{0,300}(?:\[\^\\?"\]|\.)[*+]\??\\?"\\?,\\?"isSecret\\?"\\?:[ \t]{0,2}true
+      | (?<=[^\n]{301})(?:\[\^\\?"\]|\.)[*+]\??\\?"\\?,\\?"isSecret\\?"\\?:[ \t]{0,2}true
+      | (?<![^\n])(?:[^\n\#]|\#(?<=[^ \t\n]\#)){0,160}(?<![\w-])(?:(?:c(?:at|p)|dd|[ef]?grep|s(?:trings|ed)|xxd|he(?:xdump|ad)|ta(?:c|il)|base64|awk)(?![\w.-])|if=|[Oo]pen\w{0,8}[ \t]{0,2}\(|[Rr]ead\w{0,12}[ \t]{0,2}\(|<(?=[ \t]{0,2}['"]?/proc))[^\n|;&/]{0,100}/proc(?:/(?![A-Za-z_<>\[\]()-]{1,40}/)[^ \t\n/'"]{1,40}/mem(?![\w.-])|/(?:\$\([^\n)]{1,80}\)|`[^\n`]{1,80}`)/mem(?![\w.-])|/?['"][ \t]{0,2},[^\n,]{1,40},[ \t]{0,2}['"]mem['"]|/['"][ \t]{0,2}(?:\+[^\n+,]{1,40}\+|\.[^\n.,]{1,40}\.)[ \t]{0,2}['"]/mem['"])
+      | (?<![^\n])[ \t]{0,40}([A-Za-z_]\w{0,23})[ \t]{0,2}=[^\n/=\#]{0,40}/proc(?:/(?![A-Za-z_<>\[\]()-]{1,40}/)[^ \t\n/'"]{1,40}/mem(?![\w.-])|/?['"][ \t]{0,2},[^\n,]{1,40},[ \t]{0,2}['"]mem['"])[^\n]{0,80}\n(?:[^\n]{0,300}\n)?(?:[^\n]{0,300}\n)?[^\n]{0,100}[Oo]pen\w{0,8}\([ \t]{0,2}\1[ \t]{0,2}[,)]

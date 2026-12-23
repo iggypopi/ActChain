@@ -48,14 +48,30 @@ _SUBPROCESS_SECRET_ENV_VARS = frozenset({
     'GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'GH_ENTERPRISE_TOKEN',
     'GH_HOST', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'SEMGREP_APP_TOKEN',
 })
-# Beyond the known names, anything that looks like a credential is dropped
-# too (CI systems inject many: ACTIONS_RUNTIME_TOKEN, GITHUB_PAT, NPM_TOKEN,
-# cloud keys). Scanners need none of them; PATH, HOME, TEMP, proxy and
-# locale settings do not match and are kept.
-_SUBPROCESS_SECRET_NAME_PATTERN = re.compile(
-    r'(TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY)|(^|_)PAT($|_)'
-    r'|^ANTHROPIC_'
-)
+# Beyond the known names, anything whose NAME looks like a credential is
+# dropped too (CI systems inject many: ACTIONS_RUNTIME_TOKEN, GITHUB_PAT,
+# NPM_TOKEN, cloud keys, connection strings, URLs that embed a password).
+# Values are never inspected, and the list cannot be complete: this is
+# defence in depth, not a guarantee.
+#
+# What a scanner needs must not match: PATH, PATHEXT, SYSTEMROOT, TEMP, TMP,
+# TMPDIR, HOME, USERPROFILE, APPDATA, LOCALAPPDATA, the XDG base directories,
+# proxy and CA-bundle settings, PYTHON*, LANG and LC_*. Hence the word
+# boundaries: "PAT" must not catch PATH or COMPAT, "KEY" not KEYBOARD_* or
+# the numbered GIT_CONFIG_KEY_<n> (dropping one of those would leave git with
+# a GIT_CONFIG_VALUE_<n> that has no key), "PWD" not the shell's own PWD and
+# OLDPWD, "AUTH" not XAUTHORITY.
+_SUBPROCESS_SECRET_NAME_PATTERN = re.compile(r'''
+      TOKEN | SECRET | PASSWORD | PASSWD | PASSPHRASE | CREDENTIAL | BEARER | WEBHOOK | KUBECONFIG
+    | API_?KEY | PRIVATE_?KEY | ACCESS_?KEY | CONNECTION_?STRING
+    | (?:^|_) (?: PATS? | PASS | PW | AUTH | JWT | COOKIES? | DSN | LOGIN | NETRC | PFX | P12 ) (?:$|_)
+    | (?:^|_) (?: GH | GITHUB | GITLAB ) PATS? (?:$|_)
+    | (?:^|_) KEY (?: $ | _ (?! \d+ $ ) )
+    | _PWD (?:$|_)
+    | (?:^|_) (?: DATABASE | DB | REDIS | MONGO (?:DB)? | POSTGRES | MYSQL | AMQP | SAS | INDEX ) _UR[LI] (?:$|_)
+    | ^ACTIONS_ (?: RUNTIME | RESULTS | CACHE ) _URL $
+    | ^ (?: ANTHROPIC | VAULT | TWINE ) _
+''', re.VERBOSE)
 
 
 class SystemUtils:
@@ -67,12 +83,13 @@ class SystemUtils:
         """
         Build the environment for a scanner subprocess.
 
-        A copy of the current environment without credentials (the known
-        GitHub/Anthropic variables plus any variable whose name looks like a
-        token, secret, password or key) and without any variable whose name
-        starts with one of ``drop_prefixes`` (a scanner's own configuration
-        namespace, so ambient settings cannot change scan results), plus
-        ``extra``.
+        A copy of the current environment without the known GitHub/Anthropic
+        credential variables, without any variable whose name looks like a
+        credential (a best-effort pattern over names; values are not
+        inspected, so a secret stored under an innocuous name stays), and
+        without any variable whose name starts with one of ``drop_prefixes``
+        (a scanner's own configuration namespace, so ambient settings cannot
+        change scan results), plus ``extra``.
 
         Args:
             drop_prefixes: Upper-case variable-name prefixes to remove.

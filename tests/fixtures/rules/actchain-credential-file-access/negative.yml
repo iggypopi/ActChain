@@ -1,0 +1,34 @@
+name: deploy
+on: push
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: writing and using credential files
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_rsa
+          cat > ~/.ssh/id_ed25519 <<< "$SSH_KEY"
+          cat <<EOF > ~/.aws/credentials
+          [default]
+          EOF
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+          cat ~/.ssh/id_rsa.pub
+          cat ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id_rsa deploy@host.example 'uptime'
+          rsync -e "ssh -i ~/.ssh/id_rsa" -a dist/ deploy@host.example:/srv/app
+          scp -i ~/.ssh/id_ed25519 app.tgz deploy@host.example:/tmp
+          ssh-add ~/.ssh/id_rsa
+          echo "https://x-access-token:${TOKEN}@github.com" > ~/.git-credentials
+          echo "machine github.com login x password $TOKEN" >> ~/.netrc
+          docker --config ~/.docker login -u u --password-stdin < pw.txt
+          rm -f ~/.ssh/id_rsa ~/.aws/credentials ~/.git-credentials
+          aws configure set aws_access_key_id "$KEY_ID"
+          ls -la ~/.ssh ~/.aws
+      - name: a here-string edits the file in place
+        run: |
+          cat <<< $(jq '.HttpHeaders += {"User-Agent": "ci"}' ~/.docker/config.json) > ~/.docker/config.json
+          cat <<EOF > ~/.netrc

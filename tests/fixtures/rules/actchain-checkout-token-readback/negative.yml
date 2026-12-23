@@ -1,0 +1,30 @@
+name: commit
+on: push
+jobs:
+  commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ordinary git configuration
+        run: |
+          git config user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --local --unset-all http.https://github.com/.extraheader
+          git config --local --unset-all 'http.https://github.com/.extraheader' || true
+          git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && echo present
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $BASIC"
+          git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/"
+          git config --get remote.origin.url
+          git config --list | grep user
+          git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          ls -la .git/
+          echo "[core]" >> .git/config.d/extra
+          git credential-cache exit
+      - name: the helper named in prose, and the credential being removed
+        run: |
+          echo 'Do NOT attempt to configure credentials, run `git credential fill`, or modify .gitconfig' >> "$GH_AW_PROMPT"
+          # never run git credential fill in this job
+          git config unset --local http.https://github.com/.extraheader
+          git config --local --unset http.https://github.com/.extraheader || true
+          git config set --local http.https://github.com/.extraheader "AUTHORIZATION: basic $BASIC"

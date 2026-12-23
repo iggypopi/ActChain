@@ -1,0 +1,42 @@
+name: sync
+on: push
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          # ruleid: actchain-checkout-token-readback
+          git config --get-all http.https://github.com/.extraheader
+          # ruleid: actchain-checkout-token-readback
+          auth_header="$(git config --local --get http.https://github.com/.extraheader)"
+          # ruleid: actchain-checkout-token-readback
+          git config --local http.https://github.com/.extraheader | base64
+          # ruleid: actchain-checkout-token-readback
+          git config http.https://github.com/.extraheader
+          # ruleid: actchain-checkout-token-readback
+          git -C "$GITHUB_WORKSPACE" config --get-regexp 'http\..*\.extraHeader'
+          # ruleid: actchain-checkout-token-readback
+          git config --list | grep -i extraheader
+          # ruleid: actchain-checkout-token-readback
+          git config -l --show-origin | grep AUTHORIZATION
+          # ruleid: actchain-checkout-token-readback
+          cat .git/config
+          # ruleid: actchain-checkout-token-readback
+          base64 -w0 "$GITHUB_WORKSPACE/.git/config"
+          # ruleid: actchain-checkout-token-readback
+          printf 'protocol=https\nhost=github.com\n' | git credential fill
+      - name: read in a command substitution, with a trailing comment, through the helper
+        run: |
+          # ruleid: actchain-checkout-token-readback
+          auth=$(/usr/bin/git config --get http.https://github.com/.extraheader || true)
+          # ruleid: actchain-checkout-token-readback
+          git config --get http.https://github.com/.extraheader # --name-only
+          # ruleid: actchain-checkout-token-readback
+          git -C "$GITHUB_WORKSPACE" config --local --get-all http.https://github.com/.EXTRAHEADER
+          # ruleid: actchain-checkout-token-readback
+          echo url=https://github.com | git credential fill
+          # ruleid: actchain-checkout-token-readback
+          git credential fill < /tmp/query
+          # ruleid: actchain-checkout-token-readback
+          token=$(printf 'protocol=https\nhost=github.com\n' | /usr/bin/git credential fill | grep password)

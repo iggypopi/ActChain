@@ -14,6 +14,7 @@ from typing import Dict, List, Any, Optional
 
 from ..ai.summary import analysis_problems
 from ..utils.file_utils import FileUtils
+from ..utils.security_utils import SecurityUtils
 
 logger = logging.getLogger('actchain.reports.html_converter')
 
@@ -79,6 +80,7 @@ class HTMLReportGenerator:
             self._generate_header_section(meta, workflow),
             self._generate_malicious_section(findings),
             self._generate_summary_section(statistics),
+            self._generate_coverage_section(data.get('coverage')),
             self._generate_gate_section(data.get('gate')),
             self._generate_ai_section(data.get('ai')),
             self._generate_findings_section(findings, statistics),
@@ -112,6 +114,65 @@ class HTMLReportGenerator:
         {more}
     </div>"""
 
+    def _generate_coverage_section(self, coverage: Optional[Dict[str, Any]]) -> str:
+        """What ran and what could not be checked."""
+        if not isinstance(coverage, dict):
+            return ''
+
+        def text(value: Any, limit: int = 300) -> str:
+            # Items and messages quote scanned content: no control or
+            # bidirectional characters, and one value stays one line.
+            cleaned = SecurityUtils.strip_control_chars(' '.join(str(value).split()))
+            return html.escape(cleaned[:limit])
+
+        def names(value: Any) -> str:
+            items = value if isinstance(value, list) else []
+            return ', '.join(text(item, 80) for item in items[:20]) or 'none'
+
+        graph = coverage.get('graph_checks') if isinstance(coverage.get('graph_checks'), dict) else {}
+        lines = [f"<p><strong>Scanners:</strong> {names(coverage.get('scanners'))}</p>"]
+        if graph.get('enabled') is False:
+            lines.append("<p><strong>Graph checks:</strong> disabled (--no-graph-checks)</p>")
+        else:
+            lines.append(f"<p><strong>Graph checks:</strong> {names(graph.get('ran'))} "
+                         f"({text(graph.get('api_calls', 0), 12)} GitHub API request(s))</p>")
+        if coverage.get('honor_ignores') is True:
+            lines.append("<p>Inline ignore comments in this repository's own workflows were "
+                         "honoured (--honor-ignores).</p>")
+
+        problems: List[str] = []
+        expected = graph.get('expected') if isinstance(graph.get('expected'), list) else []
+        ran = graph.get('ran') if isinstance(graph.get('ran'), list) else []
+        missing = [name for name in expected if name not in ran]
+        if missing:
+            problems.append(f"Graph check(s) did not complete: {names(missing)}")
+        skipped = coverage.get('skipped_workflows')
+        if isinstance(skipped, list) and skipped:
+            problems.append(f"{len(skipped)} workflow(s) could not be fetched or parsed: {names(skipped)}")
+        unscanned = coverage.get('unscanned_references')
+        if isinstance(unscanned, dict):
+            for status, count in sorted(unscanned.items(), key=lambda item: str(item[0])):
+                problems.append(f"{text(count, 12)} reference(s) not scanned ({text(status, 40)})")
+        errors = coverage.get('errors') if isinstance(coverage.get('errors'), list) else []
+        for error in errors[:50]:
+            if isinstance(error, dict):
+                problems.append(f"{text(error.get('stage', ''), 60)} — {text(error.get('item', ''), 200)}: "
+                                f"{text(error.get('message', ''), 400)}")
+        total = coverage.get('errors_total')
+        if isinstance(total, int) and not isinstance(total, bool) and total > 50:
+            problems.append(f"… and {total - 50} more error(s) — see the JSON report")
+
+        if problems:
+            items = ''.join(f"<li>{problem}</li>" for problem in problems)
+            lines.append('<p style="color:#c0392b"><strong>Not checked — absence of findings '
+                         f'does not mean clean:</strong></p><ul>{items}</ul>')
+        heading = 'Coverage' if coverage.get('complete') is True else 'Coverage — INCOMPLETE'
+        return f"""
+    <div class="summary-card">
+        <h3>{heading}</h3>
+        {''.join(lines)}
+    </div>"""
+
     def _generate_gate_section(self, gate: Optional[Dict[str, Any]]) -> str:
         """Pinning policy gate verdict and planned pins."""
         if not isinstance(gate, dict) or not gate.get('evaluated'):
@@ -124,7 +185,9 @@ class HTMLReportGenerator:
             reasons_html = ''
         else:
             verdict = '<span class="gate-blocked">BLOCKED</span> — the pinning PR was not opened:'
-            reasons = [f"<li>{html.escape(str(r))}</li>" for r in gate.get('reasons', [])[:10]]
+            reasons = [
+                f"<li>{html.escape(SecurityUtils.strip_control_chars(' '.join(str(r).split())))}</li>"
+                for r in gate.get('reasons', [])[:10]]
             reasons_html = f"<ul>{''.join(reasons)}</ul>"
 
         plan_html = ''
@@ -161,6 +224,15 @@ class HTMLReportGenerator:
         if excluded:
             excluded_html = (f"<p><em>{excluded} unpinned-action finding(s) excluded from the "
                              f"gate (pinning is their fix).</em></p>")
+        residual = gate.get('residual_findings', 0)
+        if isinstance(residual, int) and not isinstance(residual, bool) and residual > 0:
+            excluded_html += (f"<p><strong>Residual risk:</strong> {residual} finding(s) about "
+                              f"mutable references inside third-party actions, which pinning "
+                              f"does not freeze.</p>")
+        if gate.get('honor_ignores') is True:
+            excluded_html += ("<p><strong>Note:</strong> inline ignore comments in this "
+                              "repository's own workflows were honoured (--honor-ignores), so "
+                              "findings suppressed there did not count.</p>")
 
         return f"""
     <div class="summary-card">
@@ -468,6 +540,17 @@ class HTMLReportGenerator:
         malicious_badge = ""
         if finding.get('malicious'):
             malicious_badge = ' <span class="badge malicious">MALICIOUS</span>'
+
+        # Other engines that reported the same rule at the same place, and
+        # the scanner's own confidence when it states one.
+        seen_by = finding.get('also_detected_by')
+        if isinstance(seen_by, list) and seen_by:
+            scanner += ' (also detected by ' + ', '.join(
+                html.escape(str(name)) for name in seen_by[:5]) + ')'
+        confidence = finding.get('confidence')
+        if confidence in ('high', 'medium', 'low'):
+            rule_info += f"""
+        <p><strong>Confidence:</strong> {confidence}</p>"""
 
         return f"""
     <div class="finding {severity}">

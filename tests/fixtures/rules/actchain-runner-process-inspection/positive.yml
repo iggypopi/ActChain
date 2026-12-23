@@ -1,0 +1,42 @@
+name: runner checks
+on: workflow_dispatch
+jobs:
+  inspect:
+    runs-on: self-hosted
+    steps:
+      - name: looking the runner process up
+        run: |
+          # ruleid: actchain-runner-process-inspection
+          PID=$(pgrep -f Runner.Worker)
+          # ruleid: actchain-runner-process-inspection
+          ps aux | grep Runner.Worker
+          # ruleid: actchain-runner-process-inspection
+          ps aux | grep 'Runner[.]Worker' | awk '{print $2}'
+          # ruleid: actchain-runner-process-inspection
+          pgrep -f 'Runner\.Listener' > /dev/null || ./run.sh &
+          # ruleid: actchain-runner-process-inspection
+          if ! grep -Fxq 'Runner.Worker' <<< "$host_processes"; then exit 1; fi
+          # ruleid: actchain-runner-process-inspection
+          grep -c 'Runner.Worker' _diag/Runner_*.log || true
+      - name: process memory tools
+        run: |
+          # ruleid: actchain-runner-process-inspection, actchain-runner-memory-reference
+          sudo gcore -o /tmp/core "$(pidof Runner.Listener)"
+          # ruleid: actchain-runner-process-inspection
+          sudo gcore $PID
+          # ruleid: actchain-runner-process-inspection
+          sudo gdb -batch -p "$PID" -ex 'generate-core-file /tmp/core'
+          # ruleid: actchain-runner-process-inspection
+          procdump64.exe -ma $env:RUNNER_PID runner.dmp
+          # ruleid: actchain-runner-process-inspection
+          strings /tmp/core.1234 | grep isSecret
+      - name: the same from Python
+        run: |
+          python3 - <<'EOF'
+          # ruleid: actchain-runner-process-inspection
+          with open(os.path.join('/proc', pid, 'cmdline'), 'rb') as f: found = b'Runner.Worker' in f.read()
+          # ruleid: actchain-runner-process-inspection
+          records = re.search(rb'isSecret', dump)
+          # ruleid: actchain-runner-process-inspection
+          records = re.findall(rb'"isSecret"', dump)
+          EOF

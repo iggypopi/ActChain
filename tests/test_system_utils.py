@@ -166,22 +166,82 @@ class TestScannerSubprocessEnv:
         "NPM_TOKEN", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "DB_PASSWORD",
         "SOME_API_KEY", "OPENAI_APIKEY", "SSH_PRIVATE_KEY", "ANTHROPIC_PROFILE",
         "GOOGLE_APPLICATION_CREDENTIALS",
+        # Generic key, password and login spellings.
+        "OPENAI_KEY", "SIGNING_KEY", "SSH_KEY", "DEPLOY_KEY", "ENCRYPTION_KEY", "STRIPE_KEY",
+        "SSH_KEY_FILE", "KEY", "PYPI_PASS", "DB_PASS", "KEYSTORE_PASS", "MYSQL_PWD",
+        "BITBUCKET_APP_PW", "GPG_PASSPHRASE", "SONAR_LOGIN", "TWINE_USERNAME",
+        "PATS", "GHPAT", "GITHUB_PATS",
+        # Tokens under other names, and files or sockets that hold credentials.
+        "JWT", "CI_JOB_JWT", "CI_JOB_JWT_V2", "BEARER", "SESSION_COOKIE",
+        "DOCKER_AUTH_CONFIG", "COMPOSER_AUTH", "NPM_AUTH", "SSH_AUTH_SOCK",
+        "NETRC", "KUBECONFIG", "CERT_PFX", "SIGNING_P12",
+        # Addresses that embed or stand in for a credential.
+        "DATABASE_URL", "REDIS_URL", "MONGODB_URI", "SAS_URL", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL",
+        "SLACK_WEBHOOK_URL", "SENTRY_DSN", "AZURE_STORAGE_CONNECTION_STRING", "VAULT_ADDR",
+        "ACTIONS_RUNTIME_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL",
+        # Any case.
+        "openai_key", "Database_Url",
     ])
     def test_credential_shaped_names_are_removed(self, monkeypatch, name):
         # CI systems inject credentials under many names; anything that
         # looks like one must not reach a scanner parsing untrusted content.
         monkeypatch.setenv(name, "sensitive-value")
         env = SystemUtils.scanner_subprocess_env()
-        assert name not in {key.upper() for key in env}
+        assert name.upper() not in {key.upper() for key in env}
 
     @pytest.mark.parametrize("name", [
         "PATH", "HOME", "TEMP", "LANG", "HTTPS_PROXY", "PATHEXT", "COMPUTERNAME",
         "PYTHONPATH", "SEMGREP_RULES_CACHE",
+        # Starting a process and finding its files.
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "TMP", "TMPDIR", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+        "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+        "USER", "USERNAME", "LOGNAME", "SHELL", "TERM", "PWD", "OLDPWD", "NUMBER_OF_PROCESSORS",
+        # Network settings the registry download honours.
+        "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+        # Interpreter and locale.
+        "PYTHONHOME", "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "PYTHON_KEYRING_BACKEND",
+        "VIRTUAL_ENV", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ",
+        # Names that merely contain a credential word.
+        "KEYBOARD_LAYOUT", "__COMPAT_LAYER", "DISPATCH_QUEUE", "XAUTHORITY", "GNOME_KEYRING_CONTROL",
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_12",
+        "GITHUB_PATH", "GITHUB_WORKSPACE", "RUNNER_TEMP", "CI", "NO_COLOR",
     ])
     def test_ordinary_variables_are_kept(self, monkeypatch, name):
         monkeypatch.setenv(name, "ordinary-value")
         env = SystemUtils.scanner_subprocess_env()
         assert env[name] == "ordinary-value"
+
+    def test_this_machines_essential_variables_survive(self):
+        import os
+        essential = {
+            "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME",
+            "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+            "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "LANG", "LANGUAGE", "TZ", "VIRTUAL_ENV",
+        }
+        env = SystemUtils.scanner_subprocess_env()
+        for name, value in os.environ.items():
+            upper = name.upper()
+            if upper in essential or upper.startswith(("XDG_", "LC_", "PYTHON")):
+                # XDG_SESSION_COOKIE is a login-session identifier, not a base directory.
+                if upper == "XDG_SESSION_COOKIE":
+                    continue
+                assert env.get(name) == value, name
+
+    def test_a_process_starts_with_the_scrubbed_environment(self, tmp_path):
+        # Without SYSTEMROOT (Windows) or a usable temp/home setting the
+        # interpreter cannot initialise sockets, TLS or temp files.
+        import subprocess
+        code = ("import os, socket, ssl, tempfile\n"
+                "ssl.create_default_context()\n"
+                "handle, name = tempfile.mkstemp(); os.close(handle); os.unlink(name)\n"
+                "print('started')\n")
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
+                                cwd=str(tmp_path), env=SystemUtils.scanner_subprocess_env())
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "started"
 
     def test_version_probe_does_not_receive_credentials(self, tmp_path, monkeypatch):
         import subprocess

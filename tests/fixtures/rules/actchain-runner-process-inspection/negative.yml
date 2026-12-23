@@ -1,0 +1,22 @@
+name: debugging
+on: workflow_dispatch
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ordinary process and debugger use
+        run: |
+          pgrep -f "pytest" || true
+          ps aux | grep '[R]unner' | wc -l
+          pidof dockerd
+          gdb --args ./build/tests --gtest_filter='Parser.*'
+          gdb -batch -ex run -ex bt ./build/tests
+          sudo apt-get install -y gdb procdump
+          echo "runner name is ${{ runner.name }}, RUNNER_OS is $RUNNER_OS"
+      - name: text that only resembles the process name
+        run: |
+          # see actions/runner src/Runner.Worker/JobExtension.cs for the timeout logic
+          dotnet test src/Test/Runner.Worker.Tests.csproj
+          echo "TestRunner.WorkerPool started"
+          echo '{"name": "example", "isSecret": true}' > variable.json
+          curl -X PUT -d '{"variables":{"apiKey":{"value":"x","isSecret":true}}}' https://dev.azure.com/org/proj/_apis/distributedtask/variablegroups/1

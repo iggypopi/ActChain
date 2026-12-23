@@ -1,0 +1,42 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-reverse-shell/.
+
+rules:
+  - id: actchain-reverse-shell
+    message: >-
+      This line matches a reverse-shell idiom: a shell whose input and output are wired to a network
+      connection (bash -i over /dev/tcp, netcat -e, a named pipe through netcat, socat exec, or the
+      Python, Perl, Ruby, PHP and PowerShell equivalents). It gives a remote party interactive command
+      execution inside the job, with the job's secrets and token. No build or deployment step needs this.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Reverse shell
+      actchain-severity: critical
+      confidence: high
+      category: malicious-behaviour
+      recommendation: >-
+        Treat the workflow or action as compromised: do not run it, and review where this code came from. If
+        it has already run, rotate every secret the job could reach.
+      references:
+        - https://attack.mitre.org/techniques/T1059/004/
+        - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+    pattern-regex: |-
+      (?x)
+        (?<![\w.-])(?:ba|z|da|k)?sh[ \t]{1,4}(?:-[a-z]{0,2}i[a-z]{0,2}[ \t]{1,4}[0-9]?(?:>&|&>|<>|>|<)[ \t]{0,2}/dev/(?:tcp|udp)/|-i[ \t]{1,2}2>&1[ \t]{0,2}\|[ \t]{0,2}(?:n(?:c(?:at)?|etcat)|telnet|openssl)(?![\w.-])|-i[ \t]{0,2}["']?[ \t]{0,2}[0-9]?<&[ \t]?[0-9%$]|[0-9]?<&[ \t]?[0-9]{1,3}[ \t]{1,2}[0-9]?>&[ \t]?[0-9]{1,3})
+      | /dev/(?:tcp|udp)/[^ \t\n;|&<>]{3,120}[ \t]{1,4}0[<>]&[ \t]?[0-9]
+      | <&[0-9]{1,3}[ \t]{0,2}\|[ \t]{0,2}while[ \t]{1,4}read[ \t]{1,4}(?:-r[ \t]{1,4})?[A-Za-z_]{1,20};[ \t]{0,2}do[ \t]{1,4}\$
+      | (?<![\w.-])n(?:c(?:at)?|etcat)(?:\.(?:traditional|openbsd|exe))?[ \t](?:[^\n|;&]{0,80}[ \t])?(?:-[A-Za-z]{1,5}(?<=[ec])|--(?:sh-)?exec)[ \t]{1,4}["']?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:(?:ba|z|da|k)?sh|cmd(?:\.exe)?|p(?:owershell|wsh))(?![\w.-])
+      | (?<![\w.-])mkfifo[ \t][^\n]{1,80}\|[ \t]{0,4}(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh(?![\w.-])[^\n|]{0,60}\|[ \t]{0,4}(?:n(?:c(?:at)?|etcat)|telnet|openssl)(?![\w.-])
+      | (?<![\w.-])socat[ \t][^\n]{0,160}\b(?:[Ee][Xx][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm]):["']?(?:(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh(?![\w.-])|cmd|powershell|pwsh)
+      | \bsocket\b[^\n]{0,300}(?:os\.dup2\(|pty\.spawn\(|/bin/(?:ba|z|da|k)?sh[ \t]{1,2}-i(?![\w-]))
+      | os\.dup2\((?:s|so|sk|c|fd|sock\w{0,12}|conn\w{0,12}|client\w{0,12})\.fileno\(\)[ \t]{0,2},[ \t]{0,2}[012][ \t]{0,2}\)
+      | fsockopen\([^\n]{0,160}(?:shell_exec|passthru|proc_open|popen|\bexec|\bsystem)\(
+      | TCPSocket[^\n]{0,300}/bin/(?:ba|z|da|k)?sh[ \t]{1,2}-i(?![\w-])
+      | Net\.Sockets\.[Tt][Cc][Pp][Cc]lient[^\n]{0,400}(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)(?![\w.-])
+      | (?<![\w.-])telnet[ \t][^\n|]{1,80}\|[ \t]{0,2}(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh[ \t]{0,2}\|[ \t]{0,2}telnet(?![\w.-])

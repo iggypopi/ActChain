@@ -4,54 +4,42 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-ActChain is a security analysis tool for GitHub Actions workflows and their dependencies. It provides deep supply chain scanning capabilities to identify security vulnerabilities, misconfigurations, and compliance issues in your CI/CD pipelines.
+ActChain scans a repository's GitHub Actions workflows together with every
+action they use, at any depth. It fetches each action at an exact commit,
+runs several scanners and its own supply-chain checks over the whole chain,
+and can open a pull request that pins your workflows to the commits it
+scanned.
 
-## 🚀 Features
+## 🔍 What It Checks
 
-### Supply Chain Scanning
-- **Deep Dependency Analysis**: Recursively analyze actions and their dependencies to any specified depth
-- **Staged Pipeline**: discovery → one stage per scanner → optional AI analysis → policy gate → reports → pinning PR, with per-item fault isolation
-- **Multi-Scanner Support**: Integrated support for Zizmor and OpenGrep/Semgrep scanners
-- **Comprehensive Coverage**: Scan composite actions, reusable workflows, and Docker actions
-- **Dependency Visualization**: Generate dependency trees and Graphviz graphs of your supply chain
+| Check | What it looks for | Runs when |
+| ----- | ----------------- | --------- |
+| **[zizmor](https://github.com/zizmorcore/zizmor)** | Workflow and action misconfiguration: template injection, dangerous triggers, excessive permissions, unpinned references and more | Always (installed with ActChain) |
+| **Built-in rule pack** | 15 rules for malicious or dangerous behaviour in workflow and action files: reverse shells, encoded payloads, secret exfiltration, runner memory scraping, remote scripts piped to a shell | Always (no external binary) |
+| **OpenGrep / Semgrep** | The same rule pack through the real engine, plus your own rule files (`--opengrep-rules`) | When `semgrep` or `opengrep` is installed |
+| **Graph checks** | Known-vulnerable and compromised action versions (GitHub Advisory Database), impostor commits, renamed / archived / disabled action repositories, mutable references inside pinned actions | Always (`--no-graph-checks` to skip) |
+| **AI analysis** | Triage of the findings and an audit of action definitions for malicious behaviour | Only with `--ai` |
 
-### Security Analysis
-- **Vulnerability Detection**: Identify security issues throughout the dependency chain
-- **Configuration Assessment**: Detect misconfigurations and excessive permissions
-- **Best Practice Validation**: Ensure adherence to GitHub Actions security best practices
-- **Severity-Based Filtering**: Focus on issues that matter most with configurable severity levels
+Every scan ends with a **Coverage** panel that says which scanners and checks
+ran and what could not be checked. A scan with gaps is never presented as
+clean.
 
-### AI Analysis (Opt-In)
-- **Finding triage**: a Claude agent reviews every tool finding and annotates it as confirmed, likely false positive, or needs review — annotations never remove findings
-- **Malicious-behavior audit**: a second agent reads the action definitions in the chain and can add findings, including a malicious flag
-- **Strictly opt-in**: nothing is sent to the Anthropic API unless you pass `--ai` (see "AI Analysis & Privacy" below)
+The full rule list, each graph check and the known limitations are in
+[Documentation.md](Documentation.md).
 
-### Pinning Pull Requests
-- **One command**: `--create-pr` opens a pull request pinning every scanned action to the exact commit SHA whose content was scanned
-- **Policy gate**: the PR opens only when the scan is clean — the gate is monotonic and fail-closed (see "Pinning Pull Requests" below)
-- **Preview first**: `--dry-run` computes the full pin plan and gate verdict without writing anything
+To see the checks fire, scan the showcase workflow in the demo repository:
+`actchain scan --repo iggypopi/actchain-demo --workflow-path examples/supply-chain-risks.yml`
 
-### Reporting
-- **Multi-Format Reports**: JSON for automation, static HTML for humans, optional executive PDF (`--pdf`)
-- **Consolidated Analysis**: Single report combining findings from scanners and AI, with the gate verdict
-- **Dependency Graphs**: Visual representation of your action dependencies (requires Graphviz)
-
-### Hardened Against Malicious Repos
-ActChain treats everything it scans as untrusted input: traversal of parsed
-YAML is bounded, dependency resolution is capped, terminal/HTML/DOT output is
-escaped, scan failures surface as errors instead of clean results, and log
-output is filtered for token-shaped strings.
+It reports one malicious finding (`tj-actions/changed-files@v45.0.7`, listed
+as compromised by an advisory), a possibly compromised version that could not
+be verified (`reviewdog/action-setup@v1`), an impostor commit, a renamed
+repository and mutable references inside a pinned action, next to the zizmor
+findings, and exits with code 2.
 
 ## 📦 Installation
 
-### Prerequisites
-- Python 3.10 or higher
-- Git
-- A GitHub personal access token
-- Optional: [Graphviz](https://graphviz.org/download/) for dependency graphs,
-  [OpenGrep](https://github.com/opengrep/opengrep/releases) for the second scanner
+Requires Python 3.10 or higher and a GitHub token.
 
-### Install from source
 ```bash
 pip install git+https://github.com/iggypopi/ActChain.git
 ```
@@ -64,308 +52,215 @@ cd ActChain
 pip install .
 ```
 
-The `zizmor` scanner is installed automatically as a Python dependency.
-OpenGrep must be installed separately (see `actchain setup`).
-
-### Optional extras
+zizmor is installed as a dependency and the built-in rules ship inside the
+package. Optional additions:
 
 ```bash
 pip install "actchain[ai]"    # AI analysis (--ai) via the Anthropic API
 pip install "actchain[pdf]"   # PDF reports (--pdf)
 pip install "actchain[full]"  # both
+pip install semgrep           # OpenGrep/Semgrep scanner (or install OpenGrep)
 ```
+
+[Graphviz](https://graphviz.org/download/) is needed only for
+`--dependency-graph`. `actchain info` shows what is installed.
 
 ## 🔧 Quick Start
 
-### 1. Set up your GitHub token
 ```bash
 export GITHUB_TOKEN="your_github_token_here"
-```
 
-> Prefer the environment variable over `--token`: command-line arguments can
-> end up in your shell history and are visible in the process list. When
-> neither is set, ActChain falls back to the GitHub CLI token
-> (`gh auth token`) and says so.
-
-### 2. Basic workflow scan
-```bash
+# Scan one workflow (interactive selection)
 actchain scan --repo owner/repository
-```
 
-Inside a clone of the repository you can omit `--repo`; it is inferred from
-the `origin` git remote (github.com remotes only).
+# Scan every workflow in .github/workflows
+actchain scan --repo owner/repository --scan-all-workflows
 
-### 3. Full scan with a pinning PR
-```bash
-# Preview first: all workflows + PDF report, pin plan and gate verdict, no writes
+# Preview a pinning pull request: all workflows, PDF report, no writes
 actchain scan --repo owner/repository --full --create-pr --dry-run
 
-# Then open the PR (add --ai when ANTHROPIC_API_KEY is set)
+# Open the pinning pull request
 actchain scan --repo owner/repository --full --create-pr
 ```
 
-### 4. Advanced scanning with custom options
-```bash
-actchain scan \
-  --repo owner/repository \
-  --scanner all \
-  --min-severity medium \
-  --max-depth 10 \
-  --dependency-graph \
-  --output-dir ./reports
-```
+Prefer the environment variable over `--token`: command-line arguments end up
+in shell history and the process list. When neither is set, ActChain uses the
+GitHub CLI token (`gh auth token`) and says so. Inside a clone you can omit
+`--repo`; it is inferred from the `origin` remote (github.com only).
 
 ## 📋 Usage
 
-### Scan Command
-```bash
-actchain scan [OPTIONS]
-```
+The most used `actchain scan` options (`actchain scan --help` and
+[Documentation.md](Documentation.md#cli-reference) list all of them):
 
-**Options:**
-- `--repo, -r`: GitHub repository in "owner/repo" format. When omitted,
-  inferred from the current directory's `origin` git remote (github.com only)
-- `--token, -t`: GitHub personal access token (prefer the `GITHUB_TOKEN` env
-  var). When neither is set, the GitHub CLI token (`gh auth token`) is used
-  if available
-- `--workflow-path`: Path to specific workflow file to scan
-- `--scan-all-workflows`: Scan all workflows without interactive selection
-- `--output-dir, -o`: Directory to save reports (default: `./actchain_reports`, env: `ACTCHAIN_OUTPUT_DIR`)
-- `--max-depth`: Maximum depth for dependency scanning (default: 5)
-- `--scanner`: Scanner to use: `zizmor`, `opengrep`, or `all` (default: `all`)
-- `--min-severity`: Minimum severity level: `critical`, `high`, `medium`, `low` (default: `low`)
-- `--verbose, -v`: Enable verbose output
-- `--debug, -d`: Enable debug mode with logging to a file
-- `--deep-scan`: Also follow heuristic dependencies (commonly co-used actions
-  and references found in action READMEs). These are guesses, not declared
-  dependencies, and may fetch additional repositories.
-- `--dependency-graph`: Generate dependency graph visualization
-- `--ai`: Enable AI analysis (finding triage + malicious-behavior audit).
-  Opt-in: sends scanned content and findings to the Anthropic API; requires
-  `ANTHROPIC_API_KEY` and the `ai` extra
-- `--ai-model`: Claude model used for AI analysis (default: `claude-opus-5-5`)
-- `--pdf`: Also generate a PDF report (requires the `pdf` extra)
-- `--create-pr`: After a clean scan, open a pull request pinning the scanned
-  actions to their verified commit SHAs. Implies `--scan-all-workflows`,
-  requires `--min-severity low` (the default) and a token with
-  `contents:write` and `pull-requests:write` permissions
-- `--pr-gate-severity`: Block the pinning PR when any finding at or above this
-  severity exists (default: `high`). The gate also fails closed on scan errors
-  or incomplete coverage; AI triage can never unblock it
-- `--dry-run`: With `--create-pr`: compute and preview the pin plan and gate
-  verdict without pushing anything
-- `--yes`: Skip the interactive confirmation before opening the PR
-- `--full`: Shortcut for `--scan-all-workflows --pdf`
+| Option | Effect |
+| ------ | ------ |
+| `--repo, -r` | Repository as `owner/repo` |
+| `--workflow-path PATH` | Scan one workflow file |
+| `--scan-all-workflows` | Scan every workflow without the selection prompt |
+| `--scanner [zizmor\|opengrep\|builtin\|all]` | Scanner to run (default `all`: every available one) |
+| `--min-severity LEVEL` | Lowest severity to report (default `low`) |
+| `--max-depth N` | How deep to follow the action chain (default 5) |
+| `--no-graph-checks` | Skip the graph checks |
+| `--opengrep-rules PATH` | Extra Semgrep/OpenGrep rule file or directory (repeatable) |
+| `--ai` | Opt-in AI analysis |
+| `--pdf`, `--dependency-graph` | Extra report outputs |
+| `--create-pr`, `--dry-run`, `--yes` | Pinning pull request (see below) |
+| `--full` | Shortcut for `--scan-all-workflows --pdf` |
+| `--output-dir, -o` | Report directory (default `./actchain_reports`) |
 
-### Other Commands
-```bash
-actchain info                           # Show environment and dependency status
-actchain setup [--install-all]          # Check setup; optionally install scanner packages
-actchain test-scanner [zizmor|opengrep|all]  # Verify scanners work (default: all)
-actchain list-workflows --repo owner/repo    # List workflows in a repository
-```
-
-### Configuration Examples
+Other commands:
 
 ```bash
-# Comprehensive security audit
-actchain scan --repo myorg/myrepo --scanner all --min-severity high --max-depth 15 --dependency-graph --verbose
-
-# Focused critical issues scan
-actchain scan --repo myorg/myrepo --min-severity critical --scanner zizmor
-
-# Specific workflow analysis
-actchain scan --repo myorg/myrepo --workflow-path .github/workflows/ci.yml --max-depth 8
-
-# Everything: all workflows, PDF, AI analysis, pinning PR
-actchain scan --repo myorg/myrepo --full --ai --create-pr
+actchain info                                        # Environment and scanner status
+actchain setup [--install-all]                       # Check setup; optionally pip-install zizmor and semgrep
+actchain test-scanner [zizmor|opengrep|builtin|all]  # Verify that scanners run (default: all)
+actchain list-workflows --repo owner/repo            # List workflows in a repository
 ```
 
 ## 📌 Pinning Pull Requests
 
-`actchain scan --create-pr` rewrites every mutable `uses:` reference
-(`owner/repo@v4`, branch refs, short SHAs) to the exact commit SHA whose
-content this scan fetched and verified — refs are never re-resolved — and
-opens a single pull request with the changes.
+`actchain scan --create-pr` rewrites every mutable `uses:` reference in your
+workflows (`owner/repo@v4`, branch refs) to the exact commit SHA whose content
+this scan fetched and scanned, and opens one pull request with the change.
+References are never resolved a second time.
 
-The PR only opens when the **policy gate** passes:
+The pull request opens only when the **policy gate** passes. The gate requires
+zizmor and every graph check to have run, and it blocks on:
 
-- Any finding at or above `--pr-gate-severity` (default `high`) blocks it;
-  malicious-flagged findings always block, regardless of severity.
-- The gate is **fail-closed**: scan errors, workflows that failed to parse,
-  unresolved action references, dependency-discovery cutoffs (`--max-depth`
-  or the action cap) and failed or partial AI coverage (when `--ai` ran) all
-  block it.
-- The gate is **monotonic**: AI triage verdicts are advisory and can never
-  unblock it; the AI audit can only add blockers.
-- Unpinned-action findings do not block — pinning is their fix.
+- any finding at or above `--pr-gate-severity` (default `high`), and any
+  finding flagged malicious;
+- any finding whose severity is missing or not recognised;
+- anything that could not be checked: scanner or graph-check errors, a
+  workflow that failed to download or parse, an unresolved reference, a
+  reference beyond `--max-depth` or the action limit, a reusable workflow
+  that was not scanned, a pinned commit or an advisory match that could not
+  be verified;
+- with `--ai`: an AI audit that failed, skipped or truncated anything. Every
+  scanned action must have been audited in full.
+
+An unpinned-reference finding does not block when this pull request rewrites
+that reference; the exemption is counted per reference. Lines the planner
+does not rewrite (more than one `uses` on a line, an unusual YAML shape, a
+file that uses YAML anchors or aliases) are named in the gate verdict with
+file, line and reason, and have to be pinned by hand.
+Mutable references *inside* third-party actions cannot be fixed by pinning;
+they are reported as residual risk and block only with `--strict-transitive`.
+AI triage verdicts never unblock the gate.
 
 Safety properties:
 
-- In an interactive terminal you are shown the pin table and asked to confirm
-  before anything is pushed (`--yes` skips the prompt).
-- `--dry-run` computes the plan, the gate verdict and `pinning_preview.diff`
-  with zero writes.
-- The PR is one commit on a fresh `actchain/pin-actions-<timestamp>` branch,
-  never force-pushed, and creation aborts if any workflow file changed since
-  the scan.
-- Reusable-workflow references are listed in the PR as not pinned (pin them
-  manually); `docker://` images and local `./` actions are never rewritten.
-- A gate-blocked PR is a normal policy outcome: the scan still exits `0` and
-  every report states why no PR was opened.
+- An interactive run shows the pin table and asks before pushing anything
+  (`--yes` skips the prompt); `--dry-run` writes nothing to the repository and
+  saves `pinning_preview.diff` next to the reports.
+- The pull request is one commit on a fresh `actchain/pin-actions-<timestamp>`
+  branch, never force-pushed, and creation aborts if a workflow file changed
+  since the scan.
+- `docker://` images and local `./` actions are never rewritten.
+- The token needs `contents:write`, `pull-requests:write` and `workflows:write` (classic token: the `repo` and `workflow` scopes), because the PR changes files under `.github/workflows`.
 
-The PR body also recommends GitHub's native workflow dependency lockfile
-(`gh actions-lock`) as a complementary hardening step.
+The exact gate rules are in
+[Documentation.md](Documentation.md#pinning-policy-gate).
 
-## 🤖 AI Analysis & Privacy
+## 🤖 AI Analysis
 
-AI analysis is **strictly opt-in** (`--ai`) and needs
-`pip install "actchain[ai]"` plus an `ANTHROPIC_API_KEY` environment variable
-(never a CLI flag). Two agents run against the scan:
+`--ai` is opt-in and needs `pip install "actchain[ai]"` and an
+`ANTHROPIC_API_KEY` environment variable (never a CLI flag). Without them the
+scan stops before it starts, with the reason. Two agents run:
 
-1. **Triage** annotates every tool finding with an advisory verdict —
-   `confirmed`, `likely_false_positive` or `needs_review` — plus a short
-   rationale. Verdicts never remove findings and never loosen the pinning gate.
-2. **Audit** reads the action definition files themselves (up to 30 per scan,
-   deepest and least-pinned first; heavily reviewed `actions/` and `github/`
-   namespaces are skipped) and hunts for malicious behavior. It can only *add*
-   findings, labeled `AI Audit (Claude)`, including a `malicious` flag.
+1. **Triage** annotates each tool finding as `confirmed`,
+   `likely_false_positive` or `needs_review`. Verdicts are advisory: they
+   never remove a finding and never loosen the gate.
+2. **Audit** reads up to 30 action definition files (deepest and least-pinned
+   first; official `actions/*` and `github/*` actions last) and looks for
+   malicious behaviour. It can only add findings, labeled
+   `AI Audit (Claude)`.
 
-What leaves your machine: the tool findings (sanitized, whitelisted fields)
-and up to 30 action definition files from the scanned repository, sent to the
-Anthropic API. A runtime notice states exactly what is sent before the first
-call. Your `GITHUB_TOKEN` is never included, and usage is capped at 12 API
-requests per scan.
+Usage is capped at 12 API requests per scan. If an AI request fails, the scan
+still completes and the terminal and reports give the reason.
 
-Invariant: **AI output can only make the pinning gate stricter, never
-looser.** AI failures degrade gracefully — the scan completes without AI and
-the report says so — except under `--create-pr`, where incomplete AI coverage
-fails the gate (fail-closed).
+## 🔒 Network and Privacy
+
+By default ActChain contacts only the GitHub API, to read the workflows and
+actions you scan and the metadata the graph checks need. Scanners run locally
+and offline on temporary copies of single files, with credentials removed
+from their environment, and comments or configuration in scanned content
+cannot switch them off. Two options add a destination, each announced at run
+time: `--ai` sends the findings and up to 30 action definition files to the
+Anthropic API, and `--opengrep-registry` makes the Semgrep/OpenGrep engine
+download the `p/github-actions` ruleset from semgrep.dev (your IP address and
+the ruleset name reach it; scanned files do not). There is no telemetry, and
+reports are written only to your output directory. Details:
+[SECURITY.md](SECURITY.md).
 
 ## 🚦 Exit Codes
 
 | Code | Meaning |
 | ---- | ------- |
-| `0`  | Scan completed — including a gate-blocked pinning PR, which is a policy outcome, not an error |
-| `1`  | Operational error: a pipeline stage failed, the consolidated report is missing, or the requested PR could not be created |
-| `2`  | Malicious finding(s) detected (takes precedence over `1`) |
+| `0`  | The scan completed and coverage is complete. A pinning pull request blocked by the gate on a fully covered scan is a policy outcome, not an error |
+| `1`  | The scan failed or coverage is incomplete for any reason: a scanner or graph check recorded an error; a workflow could not be downloaded or parsed; a reference was not resolved, is beyond `--max-depth` or the action limit, or is a reusable workflow that was not scanned; a graph check did not run (unless `--no-graph-checks`); a pipeline stage failed; the report is missing; or the requested pull request could not be created. Also invalid options |
+| `2`  | A finding is flagged malicious (takes precedence over `1`) |
 
-Malicious classification currently comes from the AI audit (`--ai`); the
-`MALICIOUS_RULE_IDS` constant is an empty extension point for scanner rules
-that should carry the same weight.
+Malicious findings come from three places: an action version that a GitHub
+advisory lists as compromised, the built-in rule
+`actchain-runner-memory-access`, and the AI audit.
 
-## 🔍 Scanning Capabilities
+## 📊 Reports
 
-### Dependency Types Analyzed
-- **Standard GitHub Actions**: Regular published actions from GitHub Marketplace
-- **Composite Actions**: Actions that combine multiple steps or other actions
-- **Reusable Workflows**: GitHub workflows called by other workflows
-- **Local Actions**: Actions defined within the same repository
-- **Docker Actions**: Actions that run within Docker containers
+Each scan writes a timestamped directory under the output directory:
 
-### Security Risks Detected
-- **Unpinned Dependencies**: Actions not pinned to specific commit hashes
-- **Excessive Permissions**: Actions requesting more permissions than necessary
-- **Command/Code Injection**: Potential injection vulnerabilities in workflows
-- **Vulnerable Inputs**: Unsafe handling of inputs or environment variables
-- **Transitive Vulnerabilities**: Security issues in nested dependencies
-- **Configuration Issues**: Misconfigurations in workflow and action definitions
+- **JSON** (`consolidated_report.json`, schema 1.2): findings, dependencies,
+  statistics, a `coverage` object, and the gate verdict and pin plan when
+  `--create-pr` ran
+- **HTML**: findings grouped by severity, malicious banner, coverage, gate and
+  AI sections
+- **PDF** (`--pdf`): a short executive summary
+- **Dependency trees** (one text file per workflow), an optional Graphviz
+  graph, and `pinning_preview.diff` with `--create-pr`
 
-### Scanner Integration
+Reports contain repository names, file paths and finding details; avoid
+committing them.
 
-#### Zizmor Scanner
-- Specialized GitHub Actions security scanner
-- Built-in rules for common vulnerabilities
-- Installed automatically with ActChain
+## ⚠️ Limits
 
-#### OpenGrep/Semgrep Scanner
-- Advanced static analysis capabilities
-- Extensive rule sets for security patterns
-- Installed separately: `pip install semgrep` (or `actchain setup
-  --install-all`; wheels exist for Linux, macOS and Windows), or download
-  [OpenGrep](https://github.com/opengrep/opengrep/releases) — ActChain uses
-  either binary
-- **Network note:** this scanner uses the `p/github-actions` ruleset, which the
-  engine downloads from `semgrep.dev` at scan time (no repository content is
-  sent, and ActChain disables Semgrep usage metrics). Use `--scanner zizmor`
-  for a scan that contacts only GitHub
+- **Reusable workflows** (job-level `uses:`) are listed but not scanned. A
+  repository that calls another repository's reusable workflow therefore
+  exits with code 1 and cannot pass `--create-pr` yet. The same holds when an
+  action in the chain uses a local action that it generates at run time
+  (`pypa/gh-action-pypi-publish` does): that path cannot be read.
+- **Only action definition files are read.** Code an action runs from other
+  files (`dist/index.js`, shell scripts) and container images are not
+  analysed.
+- **The built-in rules match text.** They do not follow variables, aliases or
+  scripts fetched in one step and run in another.
+- **Advisory matching follows version ranges** and the version tags on the
+  scanned commit; the commit itself is not analysed. Advisories identify
+  releases by name, so someone who can push tags to an action's repository
+  can make an affected commit look unaffected.
+- **Pinning is a line-based rewrite.** Files with YAML anchors or aliases
+  and unusual `uses` lines are left to be pinned by hand.
 
-#### Windows: scanner "blocked by OS policy"
+See [Documentation.md](Documentation.md#limits-and-known-limitations) for the
+full list.
+
+### Windows: scanner "blocked by OS policy"
 
 Scanner binaries (zizmor, Semgrep, OpenGrep) are not Authenticode-signed, so
-**Smart App Control** (or an enterprise App Control/WDAC policy) may refuse to
-execute them even though they installed cleanly. ActChain detects this and
-reports the scanner as *Blocked by OS policy* (instead of a misleading "not
-found") in `actchain info`, `actchain setup` and scan errors. Your options:
-
-- allow the binary in your organization's policy,
-- turn off Smart App Control (Settings → Privacy & security → Windows
-  Security → App & browser control — note this is one-way on Windows 11), or
-- run ActChain inside WSL, where the policies don't apply and both scanners
-  are fully supported.
-
-## 📊 Report Formats
-
-- **JSON report** (schema v1.1) for automation: every finding carries a stable
-  `finding_id` plus, when present, its `ai_triage` annotation and `malicious`
-  flag; top-level `gate` (verdict + pin plan), `ai` (model, calls, coverage)
-  and `pr_url` fields
-- **HTML report** with severity-grouped findings, a malicious-behavior banner,
-  the pinning gate verdict with planned pins, and an AI analysis section
-- **PDF report** (`--pdf`): a concise executive summary — severity totals,
-  scanners, AI status, malicious banner, gate verdict; full detail for
-  malicious/critical/high findings, capped lists for the rest
-- **Terminal output**: dependency trees, summary tables, a red alert panel for
-  malicious findings, and panels for the AI summary, gate verdict and report
-  paths
-- **Dependency trees** (one text file per scanned workflow), optional
-  **Graphviz graphs**, and `pinning_preview.diff` whenever `--create-pr` ran
-
-> Reports contain repository names, file paths and finding excerpts.
-> The default output directory is git-ignored; avoid committing reports.
-
-## 🏗️ Project Structure
-
-```
-ActChain/
-├── pyproject.toml              # Package metadata and dependencies
-├── requirements.in             # Abstract dependencies (secure floors)
-├── requirements.txt            # Hash-pinned lockfile
-├── Documentation.md            # Developer documentation
-├── SECURITY.md                 # Vulnerability disclosure policy
-├── tests/                      # Test suite
-└── actchain/                   # Main package
-    ├── constants.py            # Constants and safety limits
-    ├── logging_config.py       # Logging with central secret redaction
-    ├── ai/                     # Opt-in AI triage & audit (Anthropic API)
-    ├── cli/                    # Command-line interface
-    ├── core/                   # GitHub client, workflow parsing, resolution
-    ├── pipeline/               # Staged scan pipeline (stages, events, context)
-    ├── pinning/                # Pin-plan builder and pinning PR creation
-    ├── scanners/               # Zizmor/OpenGrep integrations
-    ├── reports/                # JSON/HTML/PDF/graph report generation
-    └── utils/                  # File, path, system and security utilities
-```
+Smart App Control or an App Control/WDAC policy may refuse to run them.
+ActChain reports this as *Blocked by OS policy* in `actchain info`,
+`actchain setup` and scan errors. Allow the binary in your policy, turn Smart
+App Control off (one-way on Windows 11), or run ActChain inside WSL.
 
 ## 🛡️ Security
 
-- See [SECURITY.md](SECURITY.md) for the vulnerability disclosure policy and
-  a description of how ActChain handles your token and data (spoiler: no
-  telemetry, everything stays local).
-- ActChain's own CI pins all GitHub Actions to commit SHAs — the same
-  practice `--create-pr` automates.
-
-### Action Security Best Practices
-- **Pin to Commit Hashes**: Always use specific commit hashes instead of version tags
-- **Minimal Permissions**: Use fine-grained permissions instead of `write-all`
-- **Input Validation**: Validate and sanitize all action inputs
-- **Secret Management**: Properly handle secrets and tokens
-- **Least Privilege**: Apply the principle of least privilege to all permissions
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability and how
+ActChain handles your token and data. ActChain's own CI pins all GitHub
+Actions to commit SHAs — the practice `--create-pr` automates.
 
 ## 🤝 Contributing
 
-Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) for the
-development setup, quality checks, and security invariants to maintain.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
+development setup, quality checks and security invariants.
 
 ## 📄 License
 
@@ -400,19 +295,10 @@ GitHub, Inc.
 
 ## 🚧 Roadmap
 
-- [ ] Native `actions.lock` generation (`gh actions-lock` integration) — v0.3
-- [ ] SARIF output format
-- [ ] JSON output from scanners instead of text parsing
-- [ ] Support for GitLab CI/CD pipelines
-- [ ] Enhanced rule customization
-- [ ] Custom scanner plugin system
+- [ ] Scanning reusable workflows
+- [ ] Native `gh actions-lock` integration
+- [ ] Running ActChain as a GitHub Action
 
 ## Author
 
 **[Igor Stepansky](https://github.com/iggypopi)**
-
----
-
-**Made with ❤️ for the DevSecOps community**
-
-*ActChain helps secure your software supply chain by providing comprehensive visibility into GitHub Actions workflows and their dependencies.*

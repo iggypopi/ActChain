@@ -1,0 +1,27 @@
+name: build
+on: push
+jobs:
+  build:
+    runs-on: [self-hosted, linux]
+    steps:
+      - run: |
+          # ruleid: actchain-cloud-metadata-access
+          ROLE=$(curl -s http://169.254.169.254/latest/meta-data/iam/security-credentials/)
+          # ruleid: actchain-cloud-metadata-access
+          curl -s "http://169.254.169.254/latest/meta-data/iam/security-credentials/$ROLE"
+          # ruleid: actchain-cloud-metadata-access
+          curl -s -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token
+          # ruleid: actchain-cloud-metadata-access
+          curl -s -H Metadata:true "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/"
+          # ruleid: actchain-cloud-metadata-access
+          curl -s "http://169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"
+          # ruleid: actchain-cloud-metadata-access
+          curl -s http://[fd00:ec2::254]/latest/meta-data/instance-id
+          # ruleid: actchain-cloud-metadata-access
+          curl -s http://100.100.100.200/latest/meta-data/ram/security-credentials/
+      - name: case variants
+        run: |
+          # ruleid: actchain-cloud-metadata-access
+          curl -H "Metadata-Flavor: Google" http://METADATA.GOOGLE.INTERNAL/computeMetadata/v1/
+          # ruleid: actchain-cloud-metadata-access
+          curl http://[FD00:EC2::254]/latest/meta-data/

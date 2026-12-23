@@ -1,0 +1,32 @@
+name: diagnostics
+on: workflow_dispatch
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - name: machine information
+        run: |
+          cat /proc/meminfo
+          cat /proc/cpuinfo | grep -c processor
+          grep MemTotal /proc/meminfo
+          cat /proc/self/maps | head -5
+          cat /proc/sys/vm/overcommit_memory
+          cat /proc/self/status
+          cat /proc/$pid/environ | tr '\0' '\n' | grep -c CI
+          sysctl -w vm.max_map_count=262144
+          free -m && df -h
+      - name: debugging a hung test
+        run: |
+          pgrep -f "pytest" || true
+          ps aux | grep node
+          echo "The runner image is ubuntu-24.04; runner name is ${{ runner.name }}"
+          echo '{"isSecret": false, "name": "example"}' > fixture.json
+      - name: prose and JSON that only mention the technique
+        run: |
+          # Pinned by SHA after the tj-actions incident (a memory dump through /proc/<pid>/mem)
+          echo 'see proc(5): /proc/PID/maps and /proc/[pid]/mem'
+          curl -u ":$PAT" -X PUT -H 'Content-Type: application/json' -d '{"variables":{"apiKey":{"value":"x","isSecret":true}}}' https://dev.azure.com/org/proj/_apis/distributedtask/variablegroups/1
+          echo '{"name": "example", "isSecret": true}' > variable.json
+          echo 'pattern: "[^"]*","isSecret":true' >> rules.txt
+          echo "no more access to /proc/<pid>/mem after hardening"
+          cat /proc/self/mem > /dev/null || true

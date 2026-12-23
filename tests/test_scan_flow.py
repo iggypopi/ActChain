@@ -147,7 +147,7 @@ class ExplodingScanner(StubScanner):
 def patched_env(tmp_path, monkeypatch):
     """Patch the GitHub client and scanner factory used by the display layer."""
     monkeypatch.setattr(display_module, "GitHubClient", StubGitHubClient)
-    monkeypatch.setattr(display_module, "get_scanner", lambda t, s: [StubScanner(s)])
+    monkeypatch.setattr(display_module, "get_scanner", lambda t, s, options=None: [StubScanner(s)])
     return tmp_path
 
 
@@ -226,7 +226,7 @@ class TestScanAllFlow:
     def test_both_scanners_attributed(self, patched_env, monkeypatch):
         monkeypatch.setattr(
             display_module, "get_scanner",
-            lambda t, s: [StubScanner(s), ExplodingScanner(s)],
+            lambda t, s, options=None: [StubScanner(s), ExplodingScanner(s)],
         )
         config = make_config(patched_env, workflow_path=".github/workflows/ci.yml")
         ActChainDisplay().run_scan(config, token="t")

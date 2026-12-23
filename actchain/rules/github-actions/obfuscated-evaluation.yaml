@@ -1,0 +1,40 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-obfuscated-evaluation/.
+
+rules:
+  - id: actchain-obfuscated-evaluation
+    message: >-
+      Code is assembled from an obfuscated form and then executed: text reversed or character-translated
+      and piped to a shell, a reversed string passed to exec/eval, a long run of hex or octal escapes in
+      an executed string, a command built from character codes, a command line glued together with IFS or
+      brace expansion instead of spaces, or output of a JavaScript obfuscator. Build steps have no reason
+      to hide the commands they run.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Obfuscated code evaluated
+      actchain-severity: high
+      confidence: medium
+      category: obfuscation
+      recommendation: >-
+        Deobfuscate the code and review what it executes before trusting this workflow or action.
+      references:
+        - https://attack.mitre.org/techniques/T1027/
+    pattern-regex: |-
+      (?x)
+        (?<![\w.${-])rev(?![\w.-])[^\r\n|;]{0,200}(?:(?:\r\n|\n)[ \t]{0,40})?\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))
+      | (?<![\w.-])tr[ \t]{1,4}["']?[A-Za-z-]{3,30}["']?[ \t]{1,4}["']?[A-Za-z-]{3,30}["']?[ \t]{0,4}\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))
+      | \b(?:exec|eval)\([^\n]{0,120}\[::-1\]
+      | (?<![\w.-])(?:eval|exec|(?:ba|z|da|k)?sh|python[0-9.]{0,4}|perl|node|ruby|php)[ \t(][^\n]{0,160}(?:\\(?:x[0-7][0-9a-fA-F]|[01][0-7][0-7]|\\(?:x[0-7][0-9a-fA-F]|[01][0-7][0-7]))){8}
+      | (?:\\(?:x[0-7][0-9a-fA-F]|[01][0-7][0-7]|\\(?:x[0-7][0-9a-fA-F]|[01][0-7][0-7]))){8}[^\r\n|]{0,200}\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))
+      | fromCharCode\([0-9, \t]{40}
+      | \bchr\([0-9]{1,3}\)[0-9chr()+. \t]{40}
+      | \[[Cc]har\][ \t]?[0-9]{1,3}[0-9\[\]CcHhAaRr+ \t]{40}
+      | \b_0x[0-9a-f]{4,6}\b[^\n]{0,80}\b_0x[0-9a-f]{4,6}\b
+      | (?:(?<=[A-Za-z0-9)])\$\{IFS\}[-A-Za-z0-9|{$/]|(?<=\})\$\{IFS\}[-A-Za-z0-9|{/])
+      | (?<![\w.*/}-])\{(?:curl|wget|bash|sh|nc|ncat|python[0-9.]{0,4}|base64|eval),(?:-|https?://|[\w-]{1,40}\.[\w.-]{1,40}/)[^\n{} \t]{1,200}\}

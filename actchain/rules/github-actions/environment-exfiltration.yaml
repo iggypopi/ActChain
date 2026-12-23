@@ -1,0 +1,37 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-environment-exfiltration/.
+
+rules:
+  - id: actchain-environment-exfiltration
+    message: >-
+      The whole process environment (which holds the job's secrets and tokens) is sent to a network tool,
+      or output is base64-encoded twice, or the environment is encoded before printing. Encoding is how
+      stolen secrets get past GitHub's log masking; it was the exfiltration step of the
+      tj-actions/changed-files compromise.
+    severity: ERROR
+    languages: [regex]
+    metadata:
+      title: Environment dumped to the network or encoded into the log
+      actchain-severity: high
+      confidence: high
+      category: malicious-behaviour
+      recommendation: >-
+        Review what this step sends and where. A legitimate step passes the specific values it needs, not
+        the whole environment, and never needs to encode output to defeat log masking.
+      references:
+        - https://github.com/advisories/GHSA-mrrh-fwg8-r2c3
+        - https://attack.mitre.org/techniques/T1041/
+        - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+    pattern-regex: |-
+      (?x)
+        (?<![\w./$-])(?:(?:/usr)?/bin/)?(?:env|printenv|set|export[ \t]{1,2}-p|declare[ \t]{1,2}-[px]|compgen[ \t]{1,2}-[ve]|cat[ \t]{1,4}/proc/[^ \t\n/]{1,20}/environ)[ \t]{0,4}(?:\|[^\n;&|]{0,60})?(?:\|[^\n;&|]{0,60})?(?:\|[^\n;&|]{0,60})?\|[ \t]{0,4}(?:curl|wget|nc|ncat|netcat|socat|telnet)(?![\w.-])
+      | (?<![\w.-])(?:curl|wget)[ \t][^\n]{0,200}(?:\$\(|`)[ \t]{0,2}(?:env|printenv|set|export[ \t]{1,2}-p)[ \t]{0,2}[)|`]
+      | (?<![\w.-])(?:curl|wget|nc|ncat|netcat|socat|telnet)[ \t][^\n]{0,200}/proc/[^ \t\n/'"]{1,20}/environ(?![\w.-])
+      | \|[ \t]{0,4}base64(?:[ \t]{1,4}(?:-w[ \t]{0,2}0|--wrap=0))?[ \t]{0,4}\|[ \t]{0,4}base64(?![\w.-])(?![ \t]{1,4}(?:-[A-Za-z]{0,2}[dD]|--decode))
+      | (?<![\w./$-])(?:(?:/usr)?/bin/)?(?:env|printenv)[ \t]{0,4}\|[ \t]{0,4}(?:base64|xxd|rev|od|hexdump)(?![\w.-])
+      | (?:requests\.(?:post|put)|urlopen|urllib\.request\.Request)\([^\n]{0,160}os\.environ(?![\w.\[])

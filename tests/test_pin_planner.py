@@ -96,12 +96,19 @@ class TestRewrite:
 
 
 class TestUntouchedLines:
-    def test_commented_out_line_skipped_silently(self):
+    def test_commented_out_line_is_never_rewritten(self):
         content = "      # - uses: a/b@v1\n"
         plan = make_plan(content, ["a/b@v1"], {"a/b@v1": {"commit_sha": SHA}})
         assert plan.entries == []
-        assert plan.skipped == []
         assert plan.new_contents == {}
+        # The comment is not the reference. The parser-confirmed reference
+        # was found on no line, which is recorded with "position unknown".
+        assert [(s.line_number, s.reason) for s in plan.skipped] == [
+            (0, 'unsupported YAML shape (pin manually)')]
+
+    def test_commented_out_line_without_a_parsed_reference_is_silent(self):
+        plan = make_plan("      # - uses: a/b@v1\n", [], {"a/b@v1": {"commit_sha": SHA}})
+        assert plan.entries == [] and plan.skipped == [] and plan.new_contents == {}
 
     def test_uses_inside_run_block_not_in_step_refs_untouched(self):
         content = ("      - run: |\n"

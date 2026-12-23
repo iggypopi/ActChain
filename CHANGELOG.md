@@ -5,6 +5,178 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-23
+
+**Upgrade notes.** Four changes can alter the result of an existing command
+or CI job:
+
+- A scan whose coverage is incomplete for any reason now exits with code 1
+  (it used to exit 0): a scanner or graph-check error, a workflow that could
+  not be downloaded or parsed, an unresolved reference, a reference beyond
+  `--max-depth` or the action limit, a reusable workflow that was not
+  scanned. A repository that calls another repository's reusable workflow
+  therefore exits with code 1 and cannot pass `--create-pr` yet.
+- `--create-pr` now requires the zizmor scanner and the graph checks, and the
+  policy gate blocks in more situations (see Changed).
+- The OpenGrep/Semgrep scanner no longer downloads the `p/github-actions`
+  registry ruleset unless you pass `--opengrep-registry`.
+- The JSON report schema is 1.2. Fields were added; none were removed.
+
+### Added
+- **Graph checks**: supply-chain checks over the resolved action chain, at
+  any depth, using only the GitHub API. They run on every scan
+  (`--no-graph-checks` skips them; `--graph-checks-budget` caps their API
+  requests, default 400):
+  - known-vulnerable and compromised action versions from the GitHub
+    Advisory Database. A version that an advisory lists as compromised is
+    critical, raises the malicious alert and exits with code 2. The verdict
+    depends on the scanned commit, not on how the reference is written. When
+    a floating tag covered by a malware advisory points at the commit and
+    the commit also carries a full release tag outside the range, the result
+    is `actchain-compromised-action-unverified` (high, not flagged
+    malicious, always blocks the pinning gate)
+  - impostor commits: a pinned SHA that does not belong to the repository it
+    names. "Could not verify" is reported as its own finding
+  - renamed, archived and disabled action repositories
+  - mutable references inside pinned actions, which pinning does not freeze
+- **Built-in rule pack**: 15 rules for malicious or dangerous behaviour in
+  workflow and action files (reverse shells, encoded payloads, environment
+  exfiltration, runner memory access and others), evaluated in-process on
+  every scan with no external binary (`--scanner builtin`). A match of
+  `actchain-runner-memory-access` (a read of `/proc/<pid>/mem` or the
+  `isSecret` extraction expression) raises the malicious alert; no other
+  rule does
+- `--opengrep-rules PATH` runs your own Semgrep/OpenGrep rule files through
+  the OpenGrep scanner; `--opengrep-registry` opts in to the semgrep.dev
+  registry ruleset
+- `--honor-ignores` honours inline `# zizmor: ignore[...]` comments in the
+  scanned repository's own workflows. Every output states when it was used
+- `--strict-transitive` makes mutable references inside third-party actions
+  block the pinning pull request
+- **Coverage**: every scan ends with a Coverage panel listing the scanners
+  and graph checks that ran and everything that could not be checked. The
+  JSON report has a `coverage` object, and the HTML and PDF reports a
+  coverage section
+- Local actions (`uses: ./path`) are fetched from the scanned repository and
+  scanned like any other action, including the actions they use
+- Reusable workflows called at job level are listed in the dependency tree
+  as not scanned
+- Report schema 1.2: `coverage`; `confidence` and `also_detected_by` on
+  findings; `residual_findings` and `honor_ignores` on the gate; advisory,
+  commit and repository details on graph-check findings
+- The pinning pull request body states how many findings it fixes and lists
+  residual risk
+
+### Changed
+- **Exit code 1 for incomplete scans.** Whatever makes coverage incomplete
+  now ends the scan with exit code 1 and a "Coverage — INCOMPLETE" panel: a
+  scanner, discovery or graph-check error, a workflow that could not be
+  downloaded or parsed, an unresolved reference, a reference beyond
+  `--max-depth` or the action limit, a reusable workflow that was not
+  scanned, or a graph check that did not run (unless `--no-graph-checks`).
+  Exit code 2 (malicious) takes precedence. A pull request blocked by the
+  gate on a fully covered scan still exits 0
+- **Policy gate.** The pinning pull request is now also blocked when:
+  - zizmor did not run, or a graph check did not run or complete
+    (`--create-pr` is rejected with `--no-graph-checks` or a `--scanner`
+    other than `all` or `zizmor`)
+  - a pinned commit could not be verified, or an action's version could not
+    be checked against published advisories, whatever the severity of that
+    finding
+  - a workflow calls a reusable workflow, since those are not scanned
+  - a finding has a missing or unrecognised severity, or an unpinned
+    reference in your own files has no usable line number
+  - with `--ai`, the audit skipped an action beyond its cap or could not
+    send a large file in full; every scanned action must have the audit
+    status `audited`
+- "Fixed by this pull request" now applies only to references the pin plan
+  really rewrites, counted per reference. An unpinned reference inside a
+  third-party action is reported as residual risk (blocking only with
+  `--strict-transitive`); one in your own files that the plan leaves alone
+  blocks by its severity
+- **Pin plan.** Only plain `uses: owner/repo@ref` step lines and simple flow
+  mappings that start with `uses` are rewritten. A line with more than one
+  `uses`, any other YAML shape, a file with unusual line-break characters
+  and a file that defines a YAML anchor or uses an alias are refused; the
+  gate names each such reference with file, line and reason
+- **Action definitions.** As on the runner, `action.yml` is the definition
+  when it exists; `action.yaml` is read only after a clean 404. A definition
+  that cannot be used (not UTF-8, a directory, a symlink, another HTTP
+  error) leaves the reference unresolved. `runs.using` is read without
+  regard to letter case, steps are followed whatever type the action
+  declares, and a definition too large or too deeply nested for the
+  dependency search is a coverage error
+- A scanner handed content that is empty, has no visible character or is not
+  valid Unicode text reports an error for that file instead of a clean
+  result; all three scanners use the same check
+- Gate reasons and coverage entries are single lines; a workflow that was
+  not scanned is labelled "(skipped — could not be fetched or parsed)"
+- **OpenGrep/Semgrep scanner.** It runs ActChain's bundled rule pack offline
+  by default: no registry download, no version check, no metrics. A failed
+  or partial engine run is an error for that file, and the earlier fallback
+  pattern matching is gone. With `--opengrep-registry`, a registry rule that
+  could not be applied to a file is a coverage error for that file; the
+  findings that were produced are kept
+- **zizmor.** Output is read as JSON. Findings carry zizmor's own severity
+  and a `confidence` field, and Informational findings, previously dropped,
+  are reported as low
+- A severity that ActChain does not recognise (from zizmor or OpenGrep) is
+  reported as high instead of medium
+- Action references are resolved only through the named repository's own
+  tags and branches. Abbreviated SHAs and `refs/pull/*` references are no
+  longer resolved: they are shown as not resolved, are not pinned, and block
+  `--create-pr`. Remote references with `.` or `..` path segments are
+  rejected without a request, and references written with the `$/` prefix
+  are reported as not supported and not scanned
+- A local path used inside a third-party action that does not exist in the
+  scanned repository (an action generated at run time, as in
+  `pypa/gh-action-pypi-publish`) is reported as such; it stays unresolved
+- When the pull request cannot be created for lack of permission, the
+  message names what the token needs: `contents:write`,
+  `pull-requests:write` and `workflows:write` (classic token: `repo` and
+  `workflow`)
+- With `--ai`, official `actions/*` and `github/*` actions are audited last
+  instead of never
+- A scanner that produces more output than its limit is stopped and the file
+  is reported as not analysed
+- `actchain test-scanner` and `--scanner` accept `builtin`
+
+### Fixed
+- Files that start with a UTF-8 byte-order mark are scanned normally
+- A SHA pin written in upper or mixed case is handled like a lower-case one
+- Scanners that ran and found nothing are listed in the report with a count
+  of zero instead of being left out
+- Scanners analyse the exact bytes that were fetched; on Windows the
+  temporary copy used to have its line endings converted
+- Console output no longer aborts with an encoding error when it is piped or
+  redirected on a legacy Windows code page
+- `--max-depth` shows its default in `--help`
+
+### Known limitations
+- Advisories identify releases by name. A commit whose only version tags are
+  outside an advisory's range is reported clean, and a floating tag whose
+  releases straddle an ordered range is treated as unaffected when the same
+  commit also carries a full release tag outside the range, so someone with
+  tag-push rights on an action's repository can hide an affected commit
+- An advisory filed under a repository's earlier name is found only when the
+  repository-name part is unchanged and the earlier name still redirects
+- The pin plan also rewrites a value that is not a step but is written
+  exactly like a step line and equals a real step reference (for example a
+  `with:` input named `uses`)
+
+### Security
+- Scanned content can no longer suppress OpenGrep/Semgrep findings:
+  `# nosemgrep` comments are ignored
+- GitHub resolved an abbreviated SHA or a `refs/pull/*` reference to a
+  commit that exists only in a fork; such references were scanned and could
+  be pinned. They are now refused
+- The filter that keeps credentials out of scanner subprocesses recognises
+  more variable names (`*_KEY`, `*_PASS`, `*_PWD`, `DATABASE_URL`, `*_DSN`,
+  `KUBECONFIG`, `VAULT_*`, `TWINE_*` and others), and the OpenGrep/Semgrep
+  engine no longer sees ambient `SEMGREP_*` / `OPENGREP_*` settings
+- Rules from user files or the registry cannot raise the malicious alert,
+  and their findings do not quote text from the scanned file
+
 ## [0.2.2] - 2026-11-29
 
 ### Security

@@ -1,0 +1,37 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-remote-script-execution/.
+
+rules:
+  - id: actchain-remote-script-execution
+    message: >-
+      A script is fetched from the network and handed straight to an interpreter (curl or wget piped to a
+      shell, a shell reading a download through process or command substitution, or PowerShell
+      Invoke-Expression on a download). Whoever controls that URL, or the connection to it, controls what
+      runs in the job, and nothing pins or verifies the content.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Remote script downloaded and executed without verification
+      actchain-severity: medium
+      confidence: high
+      category: hygiene
+      recommendation: >-
+        Download the file, verify it against a pinned checksum or signature, then run it; or vendor the
+        script, or use a release pinned by digest.
+      references:
+        - https://attack.mitre.org/techniques/T1105/
+        - https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions
+    pattern-regex: |-
+      (?x)
+        (?<![\w.-])(?:curl|wget)[ \t][^\r\n|;]{0,300}(?:(?:\r\n|\n)[ \t]{0,40})?\|&?(?:\$\{IFS\})?[ \t]{0,4}(?:(?:\\\r?\n|\r\n|\n)[ \t]{0,40})?(?:sudo[ \t]{1,4}(?:-(?:u[ \t]{1,4}[a-z_][a-z0-9_-]{0,30}|[A-Za-z]{1,2})[ \t]{1,4})?)?(?:/(?:usr/(?:bin/(?:env[ \t]{1,4})?|local/bin/)|bin/)|env[ \t]{1,4})?(?:(?:ba|z|da|k)?sh(?![\w.-])(?![ \t]{1,4}(?:-[a-z]{0,3}c(?![\w-])|[^ \t\r\n;&|)"'`<>\#-]))|(?:python[0-9.]{0,4}|perl|ruby|node|php|pwsh|powershell)(?![\w.-])(?![ \t]{1,4}(?:-[^ \t\r\n]|[^ \t\r\n;&|)"'`<>\#-])))
+      | (?<![\w.-])(?:(?:ba|z|da|k)?sh|source|\.)[ \t]{1,4}(?:-[a-z]{1,4}[ \t]{1,4})?<\([ \t]{0,4}(?:curl|wget)[ \t]
+      | (?<![\w.-])(?:(?:(?:ba|z|da|k)?sh|python[0-9.]{0,4})[ \t]{1,4}-[a-z]{0,3}c|eval)[ \t]{1,4}\\?["']?(?:\$\(|`)[ \t]{0,4}(?:curl|wget)[ \t]
+      | (?<![\w.-])(?:(?:[Ii][Ww][Rr]|[Ii][Rr][Mm]|[Ii]nvoke-[Ww]eb[Rr]equest|[Ii]nvoke-[Rr]est[Mm]ethod)|curl|wget)[ \t][^\n|;]{0,300}\|[ \t]{0,4}(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)(?![\w.-])
+      | DownloadString\([^\n|;]{0,300}\|[ \t]{0,4}(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)(?![\w.-])
+      | (?<![\w.-])(?:[Ii][Ee][Xx]|[Ii]nvoke-[Ee]xpression)[ \t(][^\n|;]{0,100}(?:DownloadString|(?:[Ii][Ww][Rr]|[Ii][Rr][Mm]|[Ii]nvoke-[Ww]eb[Rr]equest|[Ii]nvoke-[Rr]est[Mm]ethod)[ \t])
+      | \b(?:exec|eval)\([^\n]{0,80}(?:urlopen|urlretrieve|requests\.get)\(

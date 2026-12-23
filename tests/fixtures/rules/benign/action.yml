@@ -1,0 +1,56 @@
+# A realistic composite action (tool installer). No rule may report anything here.
+name: 'Setup Example Tool'
+description: 'Download a pinned release of example-tool, verify it and add it to PATH'
+inputs:
+  version:
+    description: 'Version to install'
+    required: false
+    default: '1.2.3'
+  token:
+    description: 'Token used to query the GitHub API'
+    required: false
+    default: ${{ github.token }}
+outputs:
+  version:
+    description: 'The version that was installed'
+    value: ${{ steps.install.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: platform
+      shell: bash
+      run: |
+        case "$(uname -s)-$(uname -m)" in
+          Linux-x86_64) echo "target=linux_amd64" >> "$GITHUB_OUTPUT" ;;
+          Linux-aarch64) echo "target=linux_arm64" >> "$GITHUB_OUTPUT" ;;
+          Darwin-arm64) echo "target=darwin_arm64" >> "$GITHUB_OUTPUT" ;;
+          *) echo "::error::unsupported platform" && exit 1 ;;
+        esac
+    - id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        TARGET: ${{ steps.platform.outputs.target }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        base="https://github.com/example/tool/releases/download/v${VERSION}"
+        curl --proto '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/tool.tar.gz" "${base}/tool_${TARGET}.tar.gz"
+        curl --proto '=https' --tlsv1.2 -fsSLo "$RUNNER_TEMP/checksums.txt" "${base}/checksums.txt"
+        (cd "$RUNNER_TEMP" && grep "tool_${TARGET}.tar.gz" checksums.txt | sed "s/tool_${TARGET}/tool/" | sha256sum -c -)
+        mkdir -p "$RUNNER_TEMP/example-tool/bin"
+        tar -xzf "$RUNNER_TEMP/tool.tar.gz" -C "$RUNNER_TEMP/example-tool/bin"
+        chmod +x "$RUNNER_TEMP/example-tool/bin/tool"
+        echo "$RUNNER_TEMP/example-tool/bin" >> "$GITHUB_PATH"
+        echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Invoke-WebRequest -Uri "https://github.com/example/tool/releases/download/v${env:VERSION}/tool_windows_amd64.zip" -OutFile "$env:RUNNER_TEMP\tool.zip"
+        $hash = (Get-FileHash "$env:RUNNER_TEMP\tool.zip" -Algorithm SHA256).Hash
+        if ($hash -ne $env:EXPECTED_SHA256) { throw "checksum mismatch" }
+        Expand-Archive "$env:RUNNER_TEMP\tool.zip" -DestinationPath "$env:RUNNER_TEMP\example-tool"
+        Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\example-tool"
+    - shell: bash
+      run: tool --version

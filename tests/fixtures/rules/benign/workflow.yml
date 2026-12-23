@@ -1,0 +1,91 @@
+# A realistic workflow that does many things that look superficially like the
+# patterns the rule pack hunts for. No rule may report anything here.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+env:
+  NODE_ENV: test
+  REGISTRY: ghcr.io
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Wait for the database
+        run: |
+          for i in $(seq 1 30); do
+            (echo > /dev/tcp/localhost/5432) >/dev/null 2>&1 && break
+            sleep 1
+          done
+          nc -z localhost 5432
+      - name: Install a pinned tool with checksum verification
+        run: |
+          curl -fsSLo tool.tar.gz "https://github.com/example/tool/releases/download/v1.2.3/tool_linux_amd64.tar.gz"
+          echo "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  tool.tar.gz" | sha256sum -c -
+          tar -xzf tool.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Show the environment for debugging
+        run: |
+          env | sort
+          node --version && npm --version
+          cat /proc/cpuinfo | grep -c ^processor
+          free -m
+      - run: npm ci
+      - run: npm test -- --coverage
+      - name: Configure git and commit generated files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git diff --cached --quiet || git commit -m "chore: regenerate"
+      - name: Query the release API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/${{ github.repository }}/releases/latest | jq -r .tag_name)"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+      - name: Notify
+        if: failure()
+        run: |
+          curl -fsS -X POST -H 'Content-type: application/json' --data "{\"text\":\"CI failed on $GITHUB_REF\"}" "$SLACK_WEBHOOK_URL"
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+        run: |
+          install -m 700 -d ~/.ssh
+          echo "$DEPLOY_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H deploy.example.com >> ~/.ssh/known_hosts
+          echo "$KUBECONFIG_B64" | base64 -d > "$RUNNER_TEMP/kubeconfig"
+      - name: Deploy
+        run: |
+          rsync -az -e "ssh -i ~/.ssh/id_ed25519" dist/ deploy@deploy.example.com:/srv/app/
+          ssh -i ~/.ssh/id_ed25519 deploy@deploy.example.com 'sudo systemctl restart app'
+          curl -fsS --retry 5 https://app.example.com/healthz
+      - name: Clean up
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519 "$RUNNER_TEMP/kubeconfig"

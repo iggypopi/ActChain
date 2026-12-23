@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "actchain"
-version = "0.2.2"
+version = "0.3.0"
 description = "A security analysis tool for GitHub Actions workflows and their dependencies"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -85,7 +85,7 @@ actchain = "actchain.cli.main:main"
 include = ["actchain*"]
 
 [tool.setuptools.package-data]
-actchain = ["py.typed"]
+actchain = ["py.typed", "rules/*/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

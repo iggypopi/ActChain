@@ -20,8 +20,12 @@ class ActionNode:
 
     ref: str
     depth: int
-    # 'resolved' | 'unresolved' | 'docker' | 'local' | 'already_processed'
-    # | 'max_depth' | 'limit' | 'error'
+    # 'resolved' | 'unresolved' | 'docker' | 'already_processed' | 'max_depth'
+    # | 'limit' | 'error' | 'reusable_workflow'
+    # A local action (./path) is 'resolved' when its definition was read from
+    # the scanned repository and 'unresolved' otherwise. 'reusable_workflow'
+    # is a job-level ``uses:`` whose workflow file is not part of this scan:
+    # it is never fetched, so it always counts as unscanned.
     status: str
     children: List['ActionNode'] = field(default_factory=list)
     findings_count: int = 0
@@ -52,6 +56,13 @@ class GateResult:
     reasons: List[str] = field(default_factory=list)
     blocking_findings: List[Dict[str, Any]] = field(default_factory=list)
     excluded_findings: int = 0  # findings skipped because pinning remediates them
+    # Mutable references left in the chain after pinning (inside third-party
+    # actions). Reported; blocking only under --strict-transitive.
+    residual_findings: int = 0
+    # True when inline ignore comments in the repository's own workflows
+    # were honoured (--honor-ignores): the verdict was reached in a weaker
+    # mode and every report says so.
+    honor_ignores: bool = False
     threshold: str = 'high'
 
 
@@ -111,6 +122,10 @@ class ScanContext:
     # Scan output
     findings: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[StageErrorRecord] = field(default_factory=list)
+
+    # Graph checks: {'expected': [check names], 'ran': [check names that
+    # completed], 'api_calls': int}. Empty when the stage did not run.
+    graph_checks: Dict[str, Any] = field(default_factory=dict)
 
     # AI output
     ai_client: Any = None  # shared AIClient so both AI stages draw on one call budget

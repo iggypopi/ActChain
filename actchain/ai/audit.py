@@ -9,8 +9,8 @@ model and hunts for malicious or suspicious behavior that static rules miss.
 Audit output is validated field by field (the audited files are
 attacker-controlled and could try to steer the response), normalized to the
 same finding shape the scanners produce, and the per-action audit coverage is
-recorded honestly (audited, truncated, skipped_cap, skipped_namespace, and
-for refs whose batch did not complete: failed or not_audited).
+recorded honestly (audited, truncated, skipped_cap, and for refs whose batch
+did not complete: failed or not_audited).
 """
 
 import logging
@@ -24,7 +24,7 @@ from ..constants import (
     AI_MAX_ACTIONS_AUDITED,
     AI_MAX_BYTES_PER_AUDIT_CALL,
     AI_MAX_FILES_PER_AUDIT_CALL,
-    AI_SKIP_NAMESPACES,
+    AI_LOW_PRIORITY_NAMESPACES,
 )
 from ..core.refs import parse_action_ref
 from ..utils.security_utils import SecurityUtils
@@ -203,7 +203,7 @@ def _compiled_entrypoint(ref: str, action_data: dict) -> Optional[str]:
         return None
     using = runs.get('using')
     main = runs.get('main')
-    if isinstance(using, str) and using.startswith('node') and main:
+    if isinstance(using, str) and using.strip().lower().startswith('node') and main:
         return SecurityUtils.strip_control_chars(f'{ref} -> {main}')[:300]
     return None
 
@@ -327,10 +327,11 @@ def _select_candidates(actions: Dict[str, dict]) -> Tuple[List[str], Dict[str, s
     Pick the refs whose definition file may be sent to the audit agent.
 
     Returns:
-        (candidates, statuses, duplicate_of): refs with raw content outside
-        the skipped namespaces, deduplicated by content identity (unsorted and
-        not yet capped); the 'skipped_namespace' statuses assigned so far; and
-        the map from each deduplicated ref to the candidate it duplicates.
+        (candidates, statuses, duplicate_of): refs with raw content,
+        deduplicated by content identity (unsorted and not yet capped); the
+        statuses assigned so far (none at this point; kept for the caller to
+        fill); and the map from each deduplicated ref to the candidate it
+        duplicates.
     """
     statuses: Dict[str, str] = {}
     duplicate_of: Dict[str, str] = {}
@@ -340,11 +341,6 @@ def _select_candidates(actions: Dict[str, dict]) -> Tuple[List[str], Dict[str, s
     for ref, action_data in actions.items():
         if not isinstance(action_data, dict) or not action_data.get('raw_content'):
             continue
-        parsed = parse_action_ref(ref)
-        base = parsed.base if parsed else str(ref)
-        if any(base.startswith(namespace) for namespace in AI_SKIP_NAMESPACES):
-            statuses[ref] = 'skipped_namespace'
-            continue
         identity = _identity(ref, action_data)
         if identity in seen_identities:
             duplicate_of[ref] = seen_identities[identity]
@@ -353,6 +349,17 @@ def _select_candidates(actions: Dict[str, dict]) -> Tuple[List[str], Dict[str, s
         candidates.append(ref)
 
     return candidates, statuses, duplicate_of
+
+
+def _is_low_priority(ref: str) -> bool:
+    """True for actions under the heavily reviewed official namespaces.
+
+    They are audited last: the per-scan cap is spent on less-known actions
+    first, and official ones use whatever is left of it.
+    """
+    parsed = parse_action_ref(ref)
+    base = parsed.base if parsed else str(ref)
+    return any(base.startswith(namespace) for namespace in AI_LOW_PRIORITY_NAMESPACES)
 
 
 def count_auditable_actions(actions: Dict[str, dict]) -> int:
@@ -398,7 +405,7 @@ def audit_actions(
     """
     candidates, statuses, duplicate_of = _select_candidates(actions)
 
-    candidates.sort(key=lambda ref: _order_key(ref, action_depths))
+    candidates.sort(key=lambda ref: (_is_low_priority(ref),) + tuple(_order_key(ref, action_depths)))
     for ref in candidates[AI_MAX_ACTIONS_AUDITED:]:
         statuses[ref] = 'skipped_cap'
     selected_refs = candidates[:AI_MAX_ACTIONS_AUDITED]

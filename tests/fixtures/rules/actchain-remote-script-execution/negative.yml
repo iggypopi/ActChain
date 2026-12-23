@@ -1,0 +1,41 @@
+name: install tools safely
+on: push
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: download, verify, then run
+        run: |
+          curl -fsSLo install.sh https://example.com/install.sh
+          echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  install.sh" | sha256sum -c -
+          bash install.sh
+      - name: data pipelines that are not code execution
+        run: |
+          curl -s https://api.github.com/repos/o/r/releases/latest | jq -r .tag_name
+          curl -sL https://example.com/tool.tar.gz | tar xz -C /usr/local/bin
+          curl -s https://example.com/data.json | python3 -c "import json,sys; print(json.load(sys.stdin)['v'])"
+          curl -s https://example.com/data.json | python3 -m json.tool
+          curl -s https://example.com/data.json | node parse.js
+          curl -s https://example.com/list.txt | perl -ne 'print if /x/'
+          curl -s https://example.com/sums.txt | sha256sum -c
+          curl -s https://example.com/x | shasum -a 256
+          curl -fsS https://example.com/health || bash ./restart.sh
+          curl -fsS https://example.com/health; sh ./next.sh
+          wget -q https://example.com/a.deb && sudo dpkg -i a.deb
+          cat local-install.sh | bash
+          bash <(cat ./local.sh)
+          source <(kubectl completion bash)
+          eval "$(ssh-agent -s)"
+          echo "libcurl is required"
+      - name: powershell without evaluation
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://example.com/tool.zip -OutFile tool.zip
+          iwr https://example.com/data.json | ConvertFrom-Json
+          Invoke-Expression "dotnet --info"
+      - name: a download piped into a local script or a filter
+        run: |
+          curl -s https://api.example.com/x.json | python3 scripts/filter.py
+          curl -s https://api.example.com/x.json | node scripts/filter.js
+          curl -s https://api.example.com/x.json | bash ./consume.sh
+          curl -s https://api.example.com/x | python3 -c 'import json,sys;print(json.load(sys.stdin)["tag_name"])'

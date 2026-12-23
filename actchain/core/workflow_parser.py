@@ -103,9 +103,45 @@ class WorkflowParser:
         self.logger.info(f"Found {len(actions)} action references in workflow")
         return actions
 
+    def extract_reusable_workflows(self, workflow_data: Dict[str, Any]) -> Set[str]:
+        """
+        Extract the reusable workflows a workflow calls (job-level ``uses:``).
+
+        A job that has ``uses:`` instead of ``steps:`` runs another workflow
+        file: ``owner/repo/.github/workflows/x.yml@ref`` or, for a file of
+        the same repository, ``./.github/workflows/x.yml``.
+
+        Args:
+            workflow_data: Parsed workflow data
+
+        Returns:
+            Set of job-level ``uses:`` values exactly as written
+        """
+        references: Set[str] = set()
+        if not isinstance(workflow_data, dict):
+            return references
+
+        jobs = workflow_data.get('jobs', {})
+        if not isinstance(jobs, dict):
+            return references
+
+        for job_data in jobs.values():
+            if not isinstance(job_data, dict):
+                continue
+            reference = job_data.get('uses')
+            if isinstance(reference, str) and reference.strip():
+                references.add(reference)
+
+        return references
+
     def extract_composite_actions(self, action_data: Dict[str, Any]) -> Set[str]:
         """
-        Extract actions from a composite action.
+        Extract the actions used by the steps of an action definition.
+
+        The declared ``runs.using`` is not consulted (the runner reads it
+        without regard to letter case, and an unrecognised spelling must not
+        hide the steps): whenever ``runs.steps`` is a list, its steps'
+        ``uses:`` values are returned.
 
         Args:
             action_data: Parsed action data
@@ -119,21 +155,22 @@ class WorkflowParser:
             self.logger.debug("Invalid action data provided")
             return actions
 
-        # Check if this is a composite action
         runs_config = action_data.get('runs', {})
         if not isinstance(runs_config, dict):
             return actions
 
-        if runs_config.get('using') != 'composite':
-            self.logger.debug("Not a composite action")
-            return actions
-
-        self.logger.info("Extracting actions from composite action")
-        steps = runs_config.get('steps', [])
+        using = runs_config.get('using')
+        declared = using.strip().lower() if isinstance(using, str) else ''
+        steps = runs_config.get('steps')
 
         if not isinstance(steps, list):
-            self.logger.warning("Invalid steps format in composite action")
+            if declared == 'composite':
+                self.logger.warning("Invalid steps format in composite action")
+            else:
+                self.logger.debug("Not a composite action")
             return actions
+
+        self.logger.info("Extracting actions from the steps of an action")
 
         self.logger.debug(f"Found {len(steps)} steps in composite action")
 
@@ -293,30 +330,19 @@ class WorkflowParser:
 
     def _is_valid_action_ref(self, action_ref: str) -> bool:
         """
-        Check if an action reference is valid.
+        Check whether a ``uses:`` value is a reference to report.
+
+        Every non-blank string is one. Whether it names something that can
+        be resolved is decided later, where a failure is recorded: dropping
+        an odd-looking value here would hide a step from the scan.
 
         Args:
-            action_ref: Action reference to validate
+            action_ref: The ``uses:`` value
 
         Returns:
-            True if valid, False otherwise
+            True for a non-blank string, False otherwise
         """
-        if not action_ref or not isinstance(action_ref, str):
-            return False
-
-        # Allow Docker actions
-        if action_ref.startswith('docker://'):
-            return True
-
-        # Allow local actions (though we typically don't scan these deeply)
-        if action_ref.startswith('./'):
-            return True
-
-        # Check for GitHub action format (owner/repo@version or owner/repo)
-        if '/' in action_ref and not action_ref.startswith('/'):
-            return True
-
-        return False
+        return isinstance(action_ref, str) and bool(action_ref.strip())
 
     def _has_wildcard_permissions(self, permissions: Any) -> bool:
         """

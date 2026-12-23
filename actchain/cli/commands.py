@@ -19,7 +19,8 @@ from rich import box
 from .. import __version__
 from ..constants import (
     AI_DEFAULT_MODEL, AI_MODEL_PATTERN, DEFAULT_MAX_DEPTH, DEFAULT_MIN_SEVERITY,
-    DEFAULT_OUTPUT_DIR, EXIT_MALICIOUS, PR_GATE_SEVERITY_DEFAULT, SCANNER_TYPES
+    DEFAULT_OUTPUT_DIR, EXIT_MALICIOUS, GRAPH_CHECKS_BUDGET_RANGE, GRAPH_CHECKS_MAX_API_CALLS,
+    PR_GATE_SEVERITY_DEFAULT, SCANNER_TYPES
 )
 from ..logging_config import configure_logging
 from ..utils.path_utils import PathUtils
@@ -101,11 +102,31 @@ class CLIError(Exception):
     pass
 
 
+def _make_console_output_robust() -> None:
+    """
+    Never let a character the console cannot encode abort a command.
+
+    When output is piped or redirected on Windows, stdout uses a legacy code
+    page (cp1252, cp437, ...) that has no check mark or box-drawing
+    characters; the default 'strict' error handler then raises
+    UnicodeEncodeError in the middle of a command. With 'replace' such a
+    character is printed as '?' and the command finishes.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors='replace')
+        except (ValueError, OSError, TypeError):
+            pass  # a closed or unusual stream: leave it as it is
+
+
 @click.group()
 @click.version_option(version=__version__)
 def cli():
     """ActChain - Analyze GitHub Actions workflows and their dependencies for security issues."""
-    pass
+    _make_console_output_robust()
 
 
 @cli.command()
@@ -122,9 +143,33 @@ def cli():
 @click.option('--workflow-path', help='Path to a specific workflow file to scan')
 @click.option('--scan-all-workflows', is_flag=True,
               help='Scan all workflows in the repository without interactive selection')
-@click.option('--max-depth', type=int, default=DEFAULT_MAX_DEPTH, help='Maximum depth for recursive scanning')
+@click.option('--max-depth', type=int, default=DEFAULT_MAX_DEPTH, show_default=True,
+              help='Maximum depth for recursive scanning')
 @click.option('--scanner', type=click.Choice(SCANNER_TYPES), default='all',
-              help='Scanner to use (all: use all available scanners, zizmor: Zizmor only, opengrep: OpenGrep only)')
+              help='Scanner to use. all: every available scanner (default); zizmor: Zizmor '
+                   'only; builtin: ActChain\'s bundled rule pack, evaluated in-process; '
+                   'opengrep: the bundled rule pack (and any --opengrep-rules) through the '
+                   'OpenGrep/Semgrep engine.')
+@click.option('--no-graph-checks', 'no_graph_checks', is_flag=True,
+              help='Skip the graph checks (known-vulnerable and compromised action versions, '
+                   'impostor commits, renamed/archived repositories, mutable references '
+                   'inside actions). They use only the GitHub API. Not allowed with --create-pr.')
+@click.option('--graph-checks-budget', type=click.IntRange(*GRAPH_CHECKS_BUDGET_RANGE),
+              default=GRAPH_CHECKS_MAX_API_CALLS, show_default=True,
+              help='Maximum GitHub API requests the graph checks may make in one scan. '
+                   'Raise it for very large action chains; anything left unchecked when '
+                   'it runs out is reported as incomplete coverage.')
+@click.option('--honor-ignores', is_flag=True,
+              help='Honour inline "# zizmor: ignore[...]" comments in the scanned '
+                   'repository\'s OWN workflow files. Off by default so a repository cannot '
+                   'suppress its own findings; never applies to third-party actions.')
+@click.option('--opengrep-rules', multiple=True, type=click.Path(exists=True),
+              help='Additional Semgrep/OpenGrep rule file or directory to run through the '
+                   'OpenGrep scanner (repeatable).')
+@click.option('--opengrep-registry', is_flag=True,
+              help='Also run the Semgrep registry ruleset p/github-actions through the '
+                   'OpenGrep scanner. OPT-IN: the engine downloads it from semgrep.dev at '
+                   'scan time.')
 @click.option('--min-severity', type=click.Choice(['critical', 'high', 'medium', 'low']),
               default=DEFAULT_MIN_SEVERITY, help='Minimum severity level')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
@@ -146,22 +191,29 @@ def cli():
 @click.option('--create-pr', is_flag=True,
               help='After a clean scan, open a pull request pinning the scanned actions '
                    'to their verified commit SHAs. Implies --scan-all-workflows and '
-                   'requires a token with contents:write and pull-requests:write. The '
+                   'requires a token with contents:write, pull-requests:write and '
+                   'workflows:write (classic tokens: repo + workflow scopes). The '
                    'PR only opens when the policy gate passes (see --pr-gate-severity).')
 @click.option('--pr-gate-severity', type=click.Choice(['critical', 'high', 'medium', 'low']),
               default=PR_GATE_SEVERITY_DEFAULT, show_default=True,
               help='Block the pinning PR when any finding at or above this severity '
                    'exists. The gate also fails closed on scan errors or incomplete '
                    'coverage; AI triage can never unblock it.')
+@click.option('--strict-transitive', is_flag=True,
+              help='With --create-pr: also block the PR when actions in the chain use '
+                   'mutable references in their own steps (pinning cannot fix those). By '
+                   'default they are reported as residual risk without blocking.')
 @click.option('--dry-run', is_flag=True,
               help='With --create-pr: compute and preview the pin plan and gate verdict '
                    'without pushing anything')
 @click.option('--yes', 'assume_yes', is_flag=True,
               help='Skip the interactive confirmation before opening the PR')
 @click.option('--full', is_flag=True, help='Shortcut for --scan-all-workflows --pdf')
-def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, scanner, min_severity,
+def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, scanner,
+         no_graph_checks, graph_checks_budget, honor_ignores, opengrep_rules,
+         opengrep_registry, min_severity,
          verbose, debug, deep_scan, dependency_graph, ai, ai_model, pdf, create_pr,
-         pr_gate_severity, dry_run, assume_yes, full):
+         pr_gate_severity, strict_transitive, dry_run, assume_yes, full):
     """Scan GitHub Actions workflows and their dependencies."""
 
     # Configure logging. Explicit --verbose/--debug flags win over the
@@ -186,7 +238,22 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
         console.print("[dim]Note: --ai-model has no effect without --ai.[/dim]")
     if not create_pr and pr_gate_severity != PR_GATE_SEVERITY_DEFAULT:
         console.print("[dim]Note: --pr-gate-severity has no effect without --create-pr.[/dim]")
+    if not create_pr and strict_transitive:
+        console.print("[dim]Note: --strict-transitive has no effect without --create-pr.[/dim]")
+    if (opengrep_rules or opengrep_registry) and scanner not in ('all', 'opengrep'):
+        console.print("[dim]Note: --opengrep-rules/--opengrep-registry have no effect "
+                      "without the OpenGrep scanner.[/dim]")
     if create_pr:
+        if no_graph_checks:
+            console.print("[bold red]Error:[/bold red] --create-pr requires the graph checks: the "
+                          "policy gate must know about vulnerable versions and impostor commits "
+                          "before it endorses a commit SHA (remove --no-graph-checks)")
+            sys.exit(1)
+        if scanner not in ('all', 'zizmor'):
+            console.print("[bold red]Error:[/bold red] --create-pr requires the zizmor scanner "
+                          "(use --scanner all or --scanner zizmor): the built-in rules and the "
+                          "graph checks do not look for workflow misconfiguration")
+            sys.exit(1)
         if workflow_path:
             console.print("[bold red]Error:[/bold red] --create-pr scans and pins ALL workflows; "
                           "it cannot be combined with --workflow-path")
@@ -234,9 +301,15 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
     if not token:
         console.print("[bold red]Error:[/bold red] GitHub token is required. Set GITHUB_TOKEN environment variable.")
         console.print("\n[yellow]To get a GitHub token:[/yellow]")
-        console.print("1. Go to https://github.com/settings/tokens")
-        console.print("2. Generate a new token with 'repo' scope")
-        console.print("3. Set it as environment variable: export GITHUB_TOKEN='your_token'")
+        console.print("1. Go to https://github.com/settings/personal-access-tokens and create a "
+                      "fine-grained token (or run: gh auth login)")
+        console.print("2. Give it the least access the scan needs:")
+        console.print("   - public repositories: no extra permissions (read-only public access)")
+        console.print("   - a private repository: select it and grant Contents: Read-only")
+        console.print("   - --create-pr: Contents, Pull requests and Workflows: Read and write "
+                      "(classic token: repo + workflow scopes)")
+        console.print("3. Set it as environment variable: export GITHUB_TOKEN='your_token'  "
+                      "(PowerShell: $env:GITHUB_TOKEN = 'your_token')")
         sys.exit(1)
 
     # Validate conflicting options
@@ -251,6 +324,13 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
     # Show scanner information if using 'all'
     if scanner == 'all':
         _show_scanner_availability(verbose or debug)
+
+    # Network disclosure: say which extra host an opt-in contacts.
+    if opengrep_registry and scanner in ('all', 'opengrep'):
+        console.print("[yellow]Note:[/yellow] --opengrep-registry makes the OpenGrep/Semgrep engine "
+                      "download the p/github-actions ruleset from semgrep.dev for this scan "
+                      "(your IP address and the ruleset name reach semgrep.dev; scanned files "
+                      "are analyzed locally).")
 
     # Ensure output directory exists
     try:
@@ -280,8 +360,14 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
         'pdf': pdf,
         'create_pr': create_pr,
         'pr_gate_severity': pr_gate_severity,
+        'strict_transitive': strict_transitive,
         'dry_run': dry_run,
         'assume_yes': assume_yes,
+        'graph_checks': not no_graph_checks,
+        'graph_checks_budget': graph_checks_budget,
+        'honor_ignores': honor_ignores,
+        'opengrep_rules': [os.path.abspath(path) for path in opengrep_rules],
+        'opengrep_registry': opengrep_registry,
     }
 
     # Show information about scan mode
@@ -308,14 +394,25 @@ def scan(repo, token, output_dir, workflow_path, scan_all_workflows, max_depth, 
         sys.exit(1)
 
     # Exit-code contract (documented in the README): 2 when malicious
-    # behavior was detected, 1 on operational errors (a whole stage failed,
-    # the consolidated report is missing, or the requested PR failed),
-    # 0 otherwise. A gate-blocked PR is a clean policy outcome -> 0.
+    # behavior was detected; 1 on operational errors (a whole stage failed,
+    # the consolidated report is missing, the requested PR failed) and
+    # whenever coverage is incomplete, i.e. every case the reports mark
+    # INCOMPLETE: a scanner / graph check / workflow fetch failed, a
+    # reference was not scanned (unresolved, beyond --max-depth or the
+    # action limit, a reusable workflow) or a graph check did not complete;
+    # 0 otherwise. A gate-blocked PR on a fully covered scan is a clean
+    # policy outcome -> 0.
     if context.malicious_findings():
         sys.exit(EXIT_MALICIOUS)
+    from ..pipeline.stages import coverage_summary
+    coverage = coverage_summary(context)
     stage_failures = any(e.item in ('<stage>', '<pr>') for e in context.errors)
     if stage_failures or not context.report_paths.get('consolidated'):
         console.print("[bold red]Scan completed with operational errors — see output above.[/bold red]")
+        sys.exit(1)
+    if not coverage['complete']:
+        console.print("[bold red]Scan incomplete: part of it could not be carried out — see "
+                      "the Coverage panel above. Absence of findings does not mean clean.[/bold red]")
         sys.exit(1)
 
 
@@ -393,20 +490,17 @@ def _show_scanner_availability(verbose: bool = False):
     scanner_table.add_column("Status", justify="center")
     scanner_table.add_column("Notes")
 
-    # Check Zizmor
-    try:
-        from ..scanners.factory import ScannerFactory
-        ScannerFactory.create_scanner("zizmor")
-        scanner_table.add_row("Zizmor", "[green]✓ Available[/green]", "GitHub Actions security scanner")
-    except Exception as e:
-        scanner_table.add_row("Zizmor", "[red]✗ Not Available[/red]", f"Error: {esc(str(e)[:50])}...")
-
-    # Check OpenGrep/Semgrep
-    try:
-        ScannerFactory.create_scanner("opengrep")
-        scanner_table.add_row("OpenGrep/Semgrep", "[green]✓ Available[/green]", "Static analysis tool")
-    except Exception as e:
-        scanner_table.add_row("OpenGrep/Semgrep", "[red]✗ Not Available[/red]", f"Error: {esc(str(e)[:50])}...")
+    from ..scanners.factory import ScannerFactory
+    for scanner_type, label, note in (
+        ("zizmor", "Zizmor", "GitHub Actions security scanner"),
+        ("builtin", "Built-in rules", "ActChain's bundled rule pack (no external binary)"),
+        ("opengrep", "OpenGrep/Semgrep", "Bundled rule pack and custom rules through the engine"),
+    ):
+        try:
+            ScannerFactory.create_scanner(scanner_type)
+            scanner_table.add_row(label, "[green]✓ Available[/green]", note)
+        except Exception as e:
+            scanner_table.add_row(label, "[red]✗ Not Available[/red]", f"Error: {esc(str(e)[:160])}")
 
     console.print(scanner_table)
     console.print()
@@ -520,7 +614,7 @@ def _install_optional_dependencies():
 
 
 @cli.command()
-@click.argument('scanner_type', type=click.Choice(['zizmor', 'opengrep', 'all']),
+@click.argument('scanner_type', type=click.Choice(SCANNER_TYPES),
                 default='all', required=False)
 def test_scanner(scanner_type):
     """Test if a specific scanner is working correctly (default: all)."""

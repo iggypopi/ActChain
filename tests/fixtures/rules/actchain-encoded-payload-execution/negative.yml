@@ -1,0 +1,60 @@
+name: decode secrets into files
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: common, legitimate decoding
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > release.keystore
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$KUBECONFIG_B64" | base64 -d | kubectl apply -f -
+          TOKEN="$(echo "$TOKEN_B64" | base64 -d)"
+          echo "$JSON_B64" | base64 -d | jq -r .name
+          echo "$JSON_B64" | base64 -d | python3 -c "import json,sys; print(json.load(sys.stdin)['name'])"
+          echo "$JSON_B64" | base64 -d | python3 -m json.tool
+          echo "$DATA" | base64 -d | sha256sum
+          base64 -w0 artifact.bin > artifact.b64
+          xxd -r -p digest.hex > digest.bin
+          python3 -c "import base64,sys; print(base64.b64decode(sys.argv[1]).decode())" "$VALUE"
+          python3 -c "import base64; print(base64.b64encode(b'x'))"
+          node -e "console.log(Buffer.from(process.env.VALUE, 'base64').toString())"
+          openssl base64 -d -in cert.b64 -out cert.der
+          eval "$(ssh-agent -s)"
+      - name: powershell without encoded commands
+        shell: pwsh
+        run: |
+          pwsh -ExecutionPolicy Bypass -File ./build.ps1
+          powershell -NoProfile -ErrorAction Stop -Command "Get-ChildItem"
+          $bytes = [Convert]::FromBase64String($env:CERT_B64)
+          [IO.File]::WriteAllBytes("cert.pfx", $bytes)
+      - name: decoded into a file that is not run
+        run: |
+          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > ~/.kube/config
+          echo "$CERT" | base64 --decode > cert.p12 && chmod 600 cert.p12
+          echo "$KEY" | base64 -d > key.pem; openssl rsa -in key.pem -check -noout
+          echo "$KEYSTORE" | base64 -d > release.keystore
+          keytool -list -keystore release.keystore
+          echo "$PAYLOAD" | base64 -d | python3 scripts/parse.py
+          echo "$PAYLOAD" | base64 -d | bash ./consume.sh
+      - name: decoded into a file that is only named afterwards
+        run: |
+          echo "${{ secrets.KUBECONFIG_B64 }}" | base64 -d > kubeconfig
+          KUBECONFIG=kubeconfig kubectl apply -f k8s/
+          echo "$GCP_SA_KEY" | base64 --decode > key.json && GOOGLE_APPLICATION_CREDENTIALS=key.json gcloud auth list
+          echo "$KEYSTORE_B64" | base64 -d > release.keystore
+          KEYSTORE_PATH=release.keystore
+          echo "$KEY" | base64 -d > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          echo "$CERT_P12" | base64 --decode > cert.p12
+          security import cert.p12 -k build.keychain
+          echo "$ENV_B64" | base64 -d > .env
+          docker run --env-file .env app
+      - name: PowerShell arguments that are not an encoded command
+        run: |
+          pwsh -Command "docker run -d -e ConnectionStrings__Default=$env:CS myimage"
+          pwsh ./deploy.ps1 -e /usr/local/share/app
+          pwsh ./scripts/Deploy.ps1 -e ProductionWestEurope01
+          powershell -ExecutionPolicy Bypass -File .\build.ps1 -Configuration Release

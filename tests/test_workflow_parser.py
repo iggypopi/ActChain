@@ -67,9 +67,55 @@ class TestExtractActions:
         assert parser._is_valid_action_ref("owner/repo@v1")
         assert parser._is_valid_action_ref("docker://alpine:3")
         assert parser._is_valid_action_ref("./local/action")
-        assert not parser._is_valid_action_ref("/absolute")
         assert not parser._is_valid_action_ref("")
-        assert not parser._is_valid_action_ref("no-slash")
+        assert not parser._is_valid_action_ref("   ")
+        assert not parser._is_valid_action_ref(None)
+        assert not parser._is_valid_action_ref(["owner/repo@v1"])
+
+    def test_odd_looking_step_references_are_reported_not_dropped(self, parser):
+        # Whether a value can be resolved is decided where a failure is
+        # recorded; dropping it here would hide the step from the scan.
+        odd = ["/absolute", "no-slash", ".\\windows\\style", "Docker://alpine", "owner/repo@v1+build"]
+        data = {"on": "push", "jobs": {"a": {"steps": [{"uses": value} for value in odd]}}}
+        assert parser.extract_actions(data) == set(odd)
+
+
+class TestExtractReusableWorkflows:
+    WORKFLOW = """
+on: push
+jobs:
+  remote:
+    uses: evil-org/pipelines/.github/workflows/release.yml@main
+    secrets: inherit
+  local:
+    uses: ./.github/workflows/build.yml
+  steps-job:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+"""
+
+    def test_job_level_uses_are_reported_as_written(self, parser):
+        data = parser.parse(self.WORKFLOW)
+        assert parser.extract_reusable_workflows(data) == {
+            "evil-org/pipelines/.github/workflows/release.yml@main",
+            "./.github/workflows/build.yml",
+        }
+
+    def test_job_level_uses_are_not_step_references(self, parser):
+        data = parser.parse(self.WORKFLOW)
+        assert parser.extract_actions(data) == {"actions/checkout@v4"}
+
+    def test_step_level_uses_are_not_reusable_workflows(self, parser):
+        assert parser.extract_reusable_workflows(parser.parse(VALID_WORKFLOW)) == set()
+
+    @pytest.mark.parametrize("data", [
+        None, "text", [], {}, {"jobs": None}, {"jobs": []}, {"jobs": {"a": None}}, {"jobs": {"a": "x"}},
+        {"jobs": {"a": {"uses": None}}}, {"jobs": {"a": {"uses": 7}}}, {"jobs": {"a": {"uses": ["x/y@v1"]}}},
+        {"jobs": {"a": {"uses": "  "}}},
+    ])
+    def test_malformed_input_yields_nothing_and_does_not_crash(self, parser, data):
+        assert parser.extract_reusable_workflows(data) == set()
 
 
 class TestPermissions:

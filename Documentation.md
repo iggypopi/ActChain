@@ -1,731 +1,686 @@
-# ActChain - Complete Project Documentation
+# ActChain Reference
 
-*Last Updated: November 2026*
+*Applies to ActChain 0.3.0.*
 
-## 📋 Table of Contents
+The [README](README.md) covers installation and everyday use. This document
+is the reference: every option, every check and rule, the policy gate, the
+report format and the known limits.
 
-1. [Project Overview](#project-overview)
-2. [Architecture Overview](#architecture-overview)
-3. [Project Structure](#project-structure)
-4. [Core Concepts](#core-concepts)
-5. [Module Documentation](#module-documentation)
-6. [Development Guide](#development-guide)
-7. [Configuration and Settings](#configuration-and-settings)
-8. [Troubleshooting](#troubleshooting)
-9. [Extension Guide](#extension-guide)
+## Contents
 
-## 📖 Project Overview
+1. [How a scan works](#how-a-scan-works)
+2. [CLI reference](#cli-reference)
+3. [Scanners](#scanners)
+4. [Built-in rule pack](#built-in-rule-pack)
+5. [Graph checks](#graph-checks)
+6. [Coverage and exit codes](#coverage-and-exit-codes)
+7. [Pinning policy gate](#pinning-policy-gate)
+8. [AI analysis](#ai-analysis)
+9. [Reports](#reports)
+10. [Limits and known limitations](#limits-and-known-limitations)
+11. [Troubleshooting](#troubleshooting)
+12. [Development](#development)
 
-### What is ActChain?
+## How a scan works
 
-ActChain is a comprehensive security analysis tool for GitHub Actions workflows and their dependencies. It performs deep supply chain scanning to identify security vulnerabilities, misconfigurations, and compliance issues in CI/CD pipelines.
+A scan is a pipeline of stages (`actchain/pipeline/stages.py`). The CLI
+fetches the selected workflows, builds the stage list and renders progress;
+the stages themselves never print.
 
-### Key Features
+| # | Stage | What it does |
+| - | ----- | ------------ |
+| 1 | `discovery` | Parses the workflows and resolves the action chain |
+| 2 | `scan:<scanner>` | One stage per scanner, over every workflow and every resolved action |
+| 3 | `scan:graph-checks` | ActChain's own checks over the resolved action graph |
+| 4 | `ai-triage`, `ai-audit` | Only with `--ai` |
+| 5 | `policy-gate` | Only with `--create-pr`: gate verdict and pin plan |
+| 6 | `report` | JSON, HTML, optional PDF, dependency trees, optional graph, pin preview |
+| 7 | `pinning-pr` | Only with `--create-pr` and without `--dry-run`: opens the pull request |
 
-- **Staged Scan Pipeline**: Explicit, console-free stages with typed progress events
-- **Deep Dependency Analysis**: Recursively scans GitHub Actions and their dependencies
-- **Multi-Scanner Support**: Integrates Zizmor and OpenGrep/Semgrep scanners
-- **Opt-In AI Analysis**: Finding triage and malicious-behavior audit via the Anthropic API
-- **Policy-Gated Pinning PRs**: Pull requests pinning actions to the commit SHAs that were scanned
-- **Supply Chain Visualization**: Generates dependency graphs and trees
-- **Multi-Format Reporting**: JSON, HTML and optional PDF reports with detailed findings
-- **Configurable Scanning**: Adjustable depth, severity filtering, and scanner selection
+A failure of one item (one file, one action, one check) is recorded and the
+scan continues; only a failed discovery stops the scan. Recorded failures are
+shown in the Coverage panel and decide the exit code and the gate verdict.
 
-### Design Philosophy
+### Discovery
 
-1. **Modular Architecture**: Clear separation of concerns across modules
-2. **Extensibility**: Easy to add new scanners, report formats, and features
-3. **Security First**: Built-in security practices and safe handling of sensitive data
-4. **User Experience**: Rich CLI with helpful error messages and progress tracking
-5. **Type Safety**: Comprehensive type hints for better maintainability
+- **Workflows** are read from the repository's default branch.
+  `--scan-all-workflows` takes every `.yml`/`.yaml` file in
+  `.github/workflows`; `--workflow-path` takes one file anywhere in the
+  repository.
+- **Remote actions** (`owner/repo[/path]@ref`): the reference is resolved to
+  a commit through the named repository's own tags and branches (a bare name
+  is tried as a tag, then as a branch), and the action definition is read at
+  that commit. The commit SHA is recorded; reports and the pin plan use it.
+  A full 40-character SHA is used as written.
+- **Definition file:** as on the runner, `action.yml` is the definition when
+  it exists. `action.yaml` is read only when GitHub answers a clean 404 for
+  `action.yml`. An `action.yml` that cannot be used (not UTF-8 text, a
+  directory, a symlink or submodule, any other HTTP error) leaves the
+  reference unresolved; the other file is never read in its place.
+- **Not resolved:** abbreviated SHAs, `refs/pull/*` and every other `refs/*`
+  form except `refs/tags/` and `refs/heads/`. GitHub can resolve those to
+  commits that exist only in a fork, so such a reference is not fetched, not
+  scanned and never pinned. A remote reference with a `.` or `..` path
+  segment is rejected without a request. A reference written with the `$/`
+  prefix is shown as "repository-relative '$/' reference; not supported, not
+  scanned". Every unresolved reference makes coverage incomplete and blocks
+  the gate; the dependency tree shows the reason.
+- **Local actions** (`uses: ./path`) are read from the scanned repository and
+  scanned like any other action. Their findings appear under the path
+  `action_./path`. The graph checks skip them (they have no repository of
+  their own) and the pin plan never rewrites them. A local path used inside
+  a third-party action that does not exist in the scanned repository stays
+  unresolved, with a note that it may be created at run time
+  (`pypa/gh-action-pypi-publish` generates such an action).
+- **Nested actions:** the `uses:` references in an action's `runs.steps` are
+  followed whatever type the action declares (`runs.using` is read without
+  regard to letter case), up to `--max-depth` (default 5), and at most 250
+  distinct actions are resolved per scan. An action definition too large or
+  too deeply nested for the dependency search is a coverage error.
+- **Reusable workflows** (job-level `uses:`) are listed in the dependency
+  tree but not fetched or scanned. A local one that is itself among the
+  scanned workflows is covered by that scan.
+- **`docker://` step references** are listed; image content is never
+  analysed.
+- `--deep-scan` additionally follows guesses: actions commonly used together
+  with a known action and references found in action READMEs (at most 10 per
+  action). These are not declared dependencies.
 
-## 🏗️ Architecture Overview
+## CLI reference
 
-### High-Level Architecture
+### `actchain scan`
 
-```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   CLI Layer     │    │  Scan Pipeline  │    │    External     │
-│                 │    │ (actchain/      │    │   Dependencies  │
-├─────────────────┤    │  pipeline)      │    ├─────────────────┤
-│ • Commands      │───▶├─────────────────┤───▶│ • GitHub API    │
-│ • Display/Rich  │    │ • Discovery     │    │ • Zizmor        │
-│ • Workflow      │    │ • Scanners      │    │ • OpenGrep      │
-│   selection     │    │ • AI stages     │    │ • Anthropic API │
-└─────────────────┘    │ • Gate/Reports  │    │   (--ai only)   │
-                       │ • Pinning PR    │    │ • Graphviz      │
-                       └─────────────────┘    └─────────────────┘
-```
+**Target and output**
 
-The CLI layer (`cli/display.py`) selects and fetches workflows, builds the
-stage list, and renders the pipeline's typed progress events with Rich. The
-pipeline itself is console-free and mutates a shared `ScanContext`.
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| `--repo, -r TEXT` | from `origin` | Repository as `owner/repo`. When omitted, inferred from the current directory's `origin` remote (github.com only) |
+| `--token, -t TEXT` | `GITHUB_TOKEN` | GitHub token. Prefer the environment variable; when neither is set, `gh auth token` is used if available |
+| `--workflow-path TEXT` | | Scan one workflow file |
+| `--scan-all-workflows` | off | Scan all workflows without the selection prompt |
+| `--output-dir, -o TEXT` | `./actchain_reports` | Report directory (env: `ACTCHAIN_OUTPUT_DIR`) |
+| `--verbose, -v` | off | Verbose output |
+| `--debug, -d` | off | Debug output, logged to `<output-dir>/actchain_debug.log` |
 
-### Scan Pipeline
+Without `--workflow-path` or `--scan-all-workflows` you are asked to pick a
+workflow. The two options cannot be combined.
 
-Stages run in this order (`actchain/pipeline/stages.py`):
+**What runs**
 
-1. **`discovery`** (critical) — parses workflows and recursively resolves the
-   action chain into plain-data `ActionNode` trees; per-workflow parse
-   failures are recorded and skipped.
-2. **`scan:<scanner>`** (one stage per scanner) — runs the scanner over every
-   parsed workflow and resolved action; scanner errors are recorded as
-   coverage gaps, never dropped.
-3. **`ai-triage`** (opt-in, `--ai`) — annotates tool findings with advisory
-   AI verdicts; never removes findings.
-4. **`ai-audit`** (opt-in, `--ai`) — audits action definitions for malicious
-   behavior; may only add findings.
-5. **`policy-gate`** (`--create-pr` only) — evaluates the monotonic,
-   fail-closed pinning gate and computes the pin plan, before reporting so
-   every format carries the verdict.
-6. **`report`** — consolidated JSON, HTML, optional PDF, per-workflow tree
-   files, optional graph, and the pinning preview diff.
-7. **`pinning-pr`** (`--create-pr`, not `--dry-run`) — opens the PR after the
-   reports, so a PR failure can never lose them.
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| `--scanner [zizmor\|opengrep\|builtin\|all]` | `all` | `all` runs every available scanner; a missing optional scanner is reported in one line |
+| `--min-severity [critical\|high\|medium\|low]` | `low` | Lowest severity the scanners report |
+| `--max-depth INTEGER` | `5` | Depth to which nested actions are followed |
+| `--deep-scan` | off | Also follow heuristic dependencies (see Discovery) |
+| `--no-graph-checks` | off | Skip the graph checks. Not allowed with `--create-pr` |
+| `--graph-checks-budget INTEGER` | `400` | Most GitHub API requests the graph checks may make in one scan (50 to 5000). What is left unchecked when it runs out is reported as incomplete coverage |
+| `--honor-ignores` | off | Honour inline `# zizmor: ignore[...]` comments in the scanned repository's own workflow files. Never applies to actions, local or third-party. Every output states that it was used |
+| `--opengrep-rules PATH` | | Additional Semgrep/OpenGrep rule file or directory for the OpenGrep scanner. Repeatable (at most 50 paths) |
+| `--opengrep-registry` | off | Also run the Semgrep registry ruleset `p/github-actions`. The engine downloads it from semgrep.dev at scan time |
+| `--ai` | off | AI analysis. Sends findings and action definitions to the Anthropic API |
+| `--ai-model TEXT` | `claude-opus-5-5` | Model used with `--ai` |
 
-Error semantics: stages isolate per-item failures into `context.errors`; a
-`StageError` from a non-critical stage is recorded and the run continues
-(fail-closed consumers such as the policy gate see it); only a critical stage
-(discovery) aborts the pipeline.
+**Reports**
 
-## 📁 Project Structure
+| Option | Description |
+| ------ | ----------- |
+| `--pdf` | Also write a PDF report (needs the `pdf` extra) |
+| `--dependency-graph` | Also write a Graphviz dependency graph (needs Graphviz) |
+| `--full` | Shortcut for `--scan-all-workflows --pdf` |
 
-### Root Level Files
+**Pinning pull request**
 
-```
-ActChain/
-├── .github/                   # CI, CodeQL and Dependabot configuration
-├── .gitignore                 # Git ignore patterns
-├── README.md                  # User-facing documentation
-├── Documentation.md           # This comprehensive guide
-├── SECURITY.md                # Vulnerability disclosure policy
-├── CONTRIBUTING.md            # Contribution guide
-├── CHANGELOG.md               # Release history
-├── requirements.in            # Abstract dependencies (secure floors)
-├── requirements.txt           # Hash-pinned lockfile
-├── pyproject.toml             # Package configuration and metadata
-└── tests/                     # Test suite
-```
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| `--create-pr` | off | Open a pull request that pins the scanned actions, if the policy gate passes |
+| `--pr-gate-severity [critical\|high\|medium\|low]` | `high` | Findings at or above this severity block the pull request |
+| `--strict-transitive` | off | Also block on mutable references inside third-party actions |
+| `--dry-run` | off | Compute the pin plan and gate verdict, write nothing to the repository |
+| `--yes` | off | Skip the confirmation prompt |
 
-### Main Package Structure
+`--create-pr` implies `--scan-all-workflows` and is rejected together with
+`--workflow-path`, `--no-graph-checks`, a `--min-severity` other than `low`,
+or a `--scanner` other than `all` or `zizmor`. `--dry-run` and `--yes` are
+rejected without `--create-pr`.
+
+### Other commands
+
+| Command | Description |
+| ------- | ----------- |
+| `actchain info` | Environment, scanner and dependency status |
+| `actchain setup [--install-all]` | Check the environment. `--install-all` runs `pip install` for `zizmor` and `semgrep` |
+| `actchain test-scanner [zizmor\|opengrep\|builtin\|all]` | Run each scanner on a small test workflow (default `all`) |
+| `actchain list-workflows --repo owner/repo` | List the workflows in `.github/workflows` |
+| `actchain --version` | Print the version |
+
+### Environment variables
+
+| Variable | Use |
+| -------- | --- |
+| `GITHUB_TOKEN` | GitHub token (preferred over `--token`) |
+| `ANTHROPIC_API_KEY` | Required for `--ai`. Read by the Anthropic SDK from the environment only |
+| `ACTCHAIN_OUTPUT_DIR` | Default report directory |
+| `ACTCHAIN_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING` (default) or `ERROR`; `--verbose` and `--debug` take precedence |
+
+The token needs read access to the scanned repository. `--create-pr` also
+needs `contents:write`, `pull-requests:write` and `workflows:write` (classic token: the `repo` and
+`workflow` scopes).
+
+## Scanners
+
+Every scanner reads the original text of each workflow and each resolved
+action definition. A file a scanner could not analyse (a crash, a timeout,
+output over the limit, a file over the size limit, a missing action
+definition) is an error for that file, never a clean result. All three
+scanners refuse, with the same error, content that is empty, has no visible
+character, or is not valid Unicode text. External scanners get 300 seconds
+per file.
+
+When the built-in engine and OpenGrep report the same ActChain rule at the
+same line, the report has one finding with `also_detected_by` naming the
+second engine.
+
+### zizmor
+
+- Requires zizmor 1.25.0 or newer; installed as a dependency of ActChain.
+- Always runs offline, with configuration discovery disabled, and its output
+  is read as JSON (`json-v1`).
+- Findings carry zizmor's own severity and confidence. zizmor's `High`,
+  `Medium` and `Low` map to the same ActChain levels and `Informational`
+  maps to `low`; zizmor has no `critical`. A severity ActChain does not
+  recognise is reported as `high`.
+- Inline `# zizmor: ignore[...]` comments are ignored. `--honor-ignores`
+  honours them in the scanned repository's own workflow files only.
+- Limits per file: 64 MiB of output and 5000 findings.
+
+### Built-in rules (`--scanner builtin`)
+
+ActChain's bundled rule pack, evaluated in-process. It needs no external
+binary, so it runs on every scan. See
+[Built-in rule pack](#built-in-rule-pack).
+
+### OpenGrep / Semgrep
+
+Runs when a `semgrep` or `opengrep` binary is installed. One engine run per
+file, with these rule sources:
+
+| Source | When | Network |
+| ------ | ---- | ------- |
+| The bundled rule pack | Always | None |
+| Your rule files | `--opengrep-rules PATH` | None |
+| Registry ruleset `p/github-actions` | `--opengrep-registry` | The engine downloads it from semgrep.dev |
+
+- Without `--opengrep-registry` the engine makes no network request: usage
+  metrics and the version check are switched off.
+- `# nosemgrep` comments in scanned files are ignored.
+- Severity: a rule's `actchain-severity` metadata if present, otherwise
+  `ERROR` → `high`, `WARNING` → `medium`, `INFO` → `low`. An unknown severity
+  is reported as `high`.
+- A rule outside the bundled pack cannot raise the malicious alert. If its id
+  starts with `actchain-` it is reported as `x-actchain-...`, and two such
+  rules with the same id are reported under qualified names.
+- Finding text: bundled rules show their message. A user rule shows the
+  message as written in the rule file, without matched text filled in. A
+  registry rule shows only its name and a link.
+- With `--opengrep-registry`, a registry rule that could not be applied to
+  a file (commonly because of a `run:` script containing `${{ ... }}`) is a
+  coverage error for that file. The findings that were produced are kept.
+- Limits per file: 1,000,000 bytes of input, 1000 results, 16 MiB of output.
+
+## Built-in rule pack
+
+15 rules in `actchain/rules/github-actions/`, one file per rule, written in
+Semgrep/OpenGrep rule syntax. High and critical rules block the pinning gate
+at its default threshold; medium rules describe things that legitimate
+workflows also do.
+
+| Rule id | Severity | Detects |
+| ------- | -------- | ------- |
+| `actchain-runner-memory-access` | critical, **malicious** | Reading another process's memory: a command or an open/read call that takes `/proc/<pid>/mem` as input, or the expression that extracts the runner's `"isSecret":true` records. The only rule that raises the malicious alert |
+| `actchain-reverse-shell` | critical | Reverse-shell idioms: `bash -i` over `/dev/tcp`, `nc -e`, a named pipe through netcat, `socat exec`, and Python, Perl, Ruby, PHP and PowerShell equivalents |
+| `actchain-encoded-payload-execution` | high | Text decoded (base64, hex, compression) and then executed: piped to an interpreter, evaluated, written to a file that is then run, or passed to PowerShell as an encoded command |
+| `actchain-environment-exfiltration` | high | The whole environment sent to a network tool, output base64-encoded twice, or the environment encoded before printing |
+| `actchain-obfuscated-evaluation` | high | Code assembled from an obfuscated form and executed: reversed or translated text piped to a shell, long escape runs in an executed string, commands built from character codes or glued with `IFS` or brace expansion, JavaScript obfuscator output |
+| `actchain-oob-interaction-endpoint` | high | Out-of-band interaction and request-capture services: interactsh, Burp Collaborator, dnslog, webhook.site, RequestBin, canarytokens and similar |
+| `actchain-runner-memory-reference` | high | A reference to process memory that is not a visible read: `/proc/<pid>/mem` named outside a comment line, `process_vm_readv`, or `gcore` next to a lookup of the runner process. Not flagged malicious: sandbox tests and security profiles also name the path |
+| `actchain-checkout-token-readback` | medium | Reading the credential `actions/checkout` stores in git configuration (`extraheader`), `.git/config`, or git's credential helper |
+| `actchain-cloud-metadata-access` | medium | Cloud instance metadata services (169.254.169.254, `metadata.google.internal`, the ECS task endpoint) |
+| `actchain-credential-file-access` | medium | Reading credential files: SSH private keys, `~/.aws/credentials`, `.git-credentials`, Docker config, `.netrc`, cloud CLI token caches, `/etc/shadow` |
+| `actchain-decoded-file-sourced` | medium | Base64 text decoded into a file that is then loaded into the shell with `source` or `.` (often an environment file kept in a secret) |
+| `actchain-file-drop-or-tunnel-endpoint` | medium | Anonymous upload and paste services (transfer.sh, file.io, pastebin) and tunnelling services or clients (ngrok, trycloudflare, serveo) |
+| `actchain-remote-script-execution` | medium | A downloaded script handed straight to an interpreter: `curl ... \| bash`, process substitution, PowerShell `Invoke-Expression` on a download |
+| `actchain-runner-process-inspection` | medium | Naming the runner process (`Runner.Worker`, `Runner.Listener`), using a process-memory tool (`gcore`, `gdb -p`, `procdump`), naming `/proc/<pid>/maps`, mentioning `/proc/<pid>/mem` on a comment line, or searching for the runner's `isSecret` records |
+| `actchain-upload-to-ip-address` | medium | `curl` or `wget` sending data to a URL whose host is a literal public IP address |
+
+How the engine works (`actchain/scanners/builtin.py` has the full
+specification):
+
+- Rules are regular expressions over the **raw text** of the file, not over
+  parsed YAML. A match anywhere counts, including in YAML comments, shell
+  comments and prose. The runner-memory rules are the exception: a mention
+  of `/proc/<pid>/mem` on a comment line is reported by the medium rule only.
+- Suppression comments are not honoured.
+- A finding is reported at the line where the match starts and never quotes
+  the matched text.
+- At most 25 findings per rule per file are listed; the last one states how
+  many further lines matched.
+- A file over 512 KiB, a file with no visible character, text that is not
+  valid Unicode, or a scan over 30 seconds is an error for that file.
+- The rules recognise how a technique is written, not what the code does. A
+  clean result means "none of the known spellings", not "safe".
+
+## Graph checks
+
+Four checks run over the resolved action graph, at any depth, using only the
+GitHub API. They share a request budget (`--graph-checks-budget`, default
+400). Anything a check cannot determine is recorded as a coverage error, not
+as the absence of a finding.
+
+| Rule id | Severity | Meaning |
+| ------- | -------- | ------- |
+| `actchain-compromised-action` | critical, **malicious** | The version in use is inside the range of an advisory that reports embedded malicious code (CWE-506) |
+| `actchain-compromised-action-unverified` | high, always blocks the gate | A floating tag covered by a malware advisory (CWE-506) points at the commit in use, and the commit also carries a full release tag outside the range. ActChain cannot tell whether this is the compromised commit. Not flagged malicious |
+| `actchain-known-vulnerable-action` | the advisory's severity | The version in use is inside the range of a published advisory |
+| `actchain-advisory-version-unknown` | medium, always blocks the gate | The repository has advisories, but the version in use could not be determined |
+| `actchain-advisory-floating-tag` | medium | The same situation for an advisory that does not report malicious code: a floating tag the advisory covers points at the commit in use, which also carries a full release tag outside the range. Informational |
+| `actchain-impostor-commit` | critical | The pinned SHA is not reachable from any branch or tag of the repository it names |
+| `actchain-commit-unverified` | medium, always blocks the gate | The search for the pinned SHA stopped before it could be placed or ruled out |
+| `actchain-repo-renamed` | medium; high when the former owner account no longer exists | GitHub redirects the repository name to a new one, so the old name can be reused by someone else |
+| `actchain-repo-archived` | medium | The repository is archived and will not receive fixes |
+| `actchain-repo-disabled` | high | GitHub has disabled the repository |
+| `actchain-transitive-mutable-ref` | medium, residual risk | The action's own steps (or its container image) use references that are not pinned |
+
+### Advisories (`advisories`)
+
+The reviewed advisories of the `actions` ecosystem in the GitHub Advisory
+Database are fetched once per scan and matched locally. Advisories describe
+affected releases as version ranges, while workflows use tags, branches and
+commits, so the version in use is derived from the version tags that point
+at the scanned commit, together with the reference as written. The verdict
+belongs to the commit: `@v1`, `@v1.5.0` and the SHA both tags point at get
+the same result.
+
+- Matching follows the advisory's version range. The commit itself is not
+  analysed for the vulnerability or the malicious code.
+- A full release tag on the commit that is inside the range settles it. A
+  commit known only by partial versions (`v45`) is reported when every
+  release under that name is inside the range.
+- A range of the form `= 1` names the floating tag `v1`, not the release
+  `v1.0.0`. It is read as the release only when the repository has no `v1`
+  tag.
+- When a malware advisory covers a floating tag on the commit and the commit
+  also carries a full release tag outside the range, the result is
+  `actchain-compromised-action-unverified`. Example:
+  `reviewdog/action-setup@v1`, where `v1` and `v1.5.0` point at the same
+  commit; the reference `@v1.5.0` and that commit's SHA get the same
+  finding. For other advisories the result is the informational
+  `actchain-advisory-floating-tag`.
+- Advisories filed under a repository's earlier name are applied to its
+  current name when the repository-name part is unchanged and the earlier
+  name still redirects (at most 30 such lookups per scan).
+- Up to 300 tags per repository are listed, and up to 1000 for a repository
+  that has advisories. When that is not enough to settle the version, the
+  result is `actchain-advisory-version-unknown`.
+- An advisory entry that cannot be interpreted (an affected package or a
+  version range) is a coverage error.
+- Lists are read page by page following the `Link` response header. A full
+  page that arrives without that header costs one confirming request; a
+  list that cannot be shown to be complete is treated as incomplete.
+
+### Impostor commits (`impostor-commit`)
+
+GitHub serves a commit that exists only in a fork under the parent
+repository's name, so `uses: trusted/action@<sha>` can run code that was
+never published in `trusted/action`. For every SHA-pinned action the check
+looks for a branch or tag of the named repository that contains the commit.
+There are three outcomes:
+
+| Outcome | Result |
+| ------- | ------ |
+| A branch or tag contains the commit | No finding |
+| Every branch and tag was listed and none contains it | `actchain-impostor-commit` |
+| The search stopped first | `actchain-commit-unverified` |
+
+The search is bounded: at most 30 API requests per pinned commit, 1000 tags
+and 500 branches. `actchain-commit-unverified` means "not established", not
+"probably fine"; the finding says how to confirm it by hand. An impostor
+finding can also be a deliberate pin to an unmerged change in a fork or to a
+commit whose branch was deleted.
+
+### Repository state (`repo-health`)
+
+Uses the repository facts recorded during discovery. The only extra request
+is a check of whether the former owner account of a renamed repository still
+exists.
+
+### Mutable references inside actions (`transitive-refs`)
+
+Pinning `uses: some/action@<sha>` freezes that action's `action.yml`, but the
+references inside it are resolved again on every run. The check reports
+every action whose steps use a reference that is not a full commit SHA or an
+image digest, and every Docker action whose `runs.image` is a registry tag
+without a digest. Makes no API requests.
+
+## Coverage and exit codes
+
+Every scan ends with a **Coverage** panel, and the same information is in the
+JSON report (`coverage`), the HTML report and the PDF. It lists the scanners
+that ran, the graph checks that completed and their API request count,
+whether `--honor-ignores` was used, and everything that was not checked. The
+panel is titled `Coverage — INCOMPLETE` when anything is missing.
+
+| Exit code | When |
+| --------- | ---- |
+| `2` | At least one finding is flagged malicious. Takes precedence |
+| `1` | Coverage is incomplete for any reason (below), a pipeline stage failed, the consolidated report was not written, or the requested pull request could not be created. Invalid options also exit `1` |
+| `0` | Otherwise, including when the gate blocked the pull request on a fully covered scan |
+
+Coverage is incomplete, and the exit code is `1`, when any of these is true:
+
+- a scanner, discovery or a graph check recorded an error;
+- a workflow could not be downloaded or parsed;
+- an action reference was not resolved or failed during resolution;
+- a reference is beyond `--max-depth` or beyond the action limit;
+- a workflow calls a reusable workflow that was not scanned;
+- one of the four graph checks did not run or did not complete (not counted
+  with `--no-graph-checks`, which the panel states instead).
+
+Two common cases follow from this: a repository that calls another
+repository's reusable workflow, and a chain containing an action that uses a
+local action it generates at run time (`pypa/gh-action-pypi-publish`), exit
+with code `1` and cannot pass `--create-pr` yet.
+
+Gate reasons and coverage entries are single lines, whatever the scanned
+content or an error message contains. AI request failures do not change the
+exit code; with `--create-pr` they block the gate.
+
+## Pinning policy gate
+
+With `--create-pr`, the pull request opens only when the gate passes. The
+gate can only be made stricter: AI triage verdicts are ignored, and the AI
+audit can only add findings.
+
+### 1. Coverage
+
+The gate blocks when any of these is true:
+
+- discovery, a scanner or the graph checks recorded an error;
+- a workflow could not be downloaded or parsed;
+- the action limit (250) was reached;
+- an action reference could not be resolved, or has a status this version
+  does not recognise;
+- an action reference is beyond `--max-depth`;
+- a workflow calls a reusable workflow that was not scanned;
+- zizmor did not run;
+- the graph checks did not run, or any of the four default checks is not
+  among the completed ones;
+- with `--ai`: AI analysis was unavailable, the audit did not run, a request
+  failed, an action was beyond the audit cap, or an action definition was
+  too large to be sent in full. Every scanned action needs the audit status
+  `audited`; a missing or unknown status blocks.
+
+### 2. Findings
+
+Each finding is classified in this order:
+
+| Finding | Effect |
+| ------- | ------ |
+| Unpinned-reference finding (`unpinned-uses`) for a reference the pin plan rewrites | Excluded: this pull request fixes it. One plan entry exempts one reference |
+| The same finding inside a third-party action, and `actchain-transitive-mutable-ref` | Residual risk: reported and counted, blocks only with `--strict-transitive` |
+| `actchain-commit-unverified`, `actchain-advisory-version-unknown`, `actchain-compromised-action-unverified` | Blocks, whatever its severity |
+| Flagged malicious | Blocks |
+| Severity missing or not recognised | Blocks |
+| Severity at or above `--pr-gate-severity` | Blocks |
+
+An unpinned-reference finding in one of the repository's own files that the
+plan does not rewrite (inside a local action, a second reference on a
+rewritten line, a line the planner refused) is an ordinary finding and
+blocks by its severity; without a usable line number it always blocks. The
+gate reason names each such place as `file:line` with the planner's reason.
+
+### 3. The pin plan
+
+- Only step-level `uses:` lines in the scanned workflows are rewritten, and
+  only to the commit SHA recorded when the content was scanned.
+- The rewrite is line-based. Two forms are rewritten: a plain block line
+  (`- uses: x@ref` or `uses: x@ref`) and a simple flow mapping that starts
+  with `uses` (`- { uses: x@ref, ... }`).
+- Formatting and comments are preserved. On a block line the previous
+  reference is kept as a trailing comment unless the line already has one.
+- Not rewritten: references already pinned to a full SHA, `docker://` images,
+  local `./` actions, and references with no recorded commit.
+- Refused and listed as skipped, with the reason: a line with more than one
+  `uses`, any other YAML shape ("unsupported YAML shape (pin manually)"), a
+  file containing unusual line-break characters, and any file that defines a
+  YAML anchor or uses an alias ("file uses YAML anchors or aliases (pin
+  manually)"). The findings about those references keep blocking the gate.
+- Before the commit is created, every changed file is compared byte for byte
+  with its scan-time content; a difference aborts the pull request.
+- The plan and `pinning_preview.diff` are produced whether or not the gate
+  passes.
+
+With `--honor-ignores` the verdict is reached with some findings suppressed
+by the repository itself. The terminal, every report and the pull request
+body say so.
+
+## AI analysis
+
+`--ai` requires the `ai` extra and `ANTHROPIC_API_KEY`; the scan refuses to
+start without them. A notice before the first request states what is sent.
+
+- **Triage** annotates tool findings in place (`ai_triage`: verdict and
+  rationale). It never removes or re-ranks findings.
+- **Audit** reads action definition files, deduplicated by content, ordered
+  deepest-first then unpinned-first, with official `actions/*` and `github/*`
+  actions last, capped at 30 per scan. Local actions are included. Large
+  files are sent as head and tail only. Findings it adds are labeled
+  `AI Audit (Claude)`; the malicious flag requires at least medium model
+  confidence.
+- At most 12 API requests per scan.
+- A failed request does not stop the scan. The terminal, the reports and the
+  gate verdict give the reason (authentication, credit, unknown model, HTTP
+  status) and how many requests were never sent.
+
+## Reports
+
+Each scan writes `<output-dir>/scan_<timestamp>_<id>/` with
+`consolidated_report.json`, `consolidated_report.html`, optionally a PDF, one
+`workflow_tree_<name>.txt` per workflow, the raw per-scanner reports and,
+with `--create-pr`, `pinning_preview.diff`.
+
+### Consolidated report (schema 1.2)
+
+| Field | Content |
+| ----- | ------- |
+| `meta` | `timestamp`, `scan_id`, `total_reports`, `report_version` (`"1.2"`) |
+| `workflow` | Name and path of the primary scanned workflow |
+| `findings` | All findings, malicious first, then by severity |
+| `dependencies` | `name`, `type`, `depth`, `findings_count` per resolved action |
+| `statistics` | Severity, dependency and scanner counts. Every scanner that ran is listed, also with zero findings |
+| `coverage` | What ran and what was not checked (below) |
+| `gate` | With `--create-pr`: verdict, reasons, counts and the pin plan |
+| `ai` | With `--ai`: model, request count, triage summary, audit coverage |
+| `pr_url` | Added after the pull request is opened |
+
+**Finding fields.** Always: `finding_id`, `rule_id`, `title`, `severity`,
+`description`, `location` (`path`, `line`, `column`), `recommendation`,
+`source_scanner`. When applicable: `confidence`, `malicious`, `ai_triage`,
+`action_ref`, `references`, and
+
+- `also_detected_by` — other engines that reported the same rule at the same
+  place;
+- `truncated`, `omitted_matches` — a built-in rule matched more lines than
+  are listed;
+- graph-check details: `advisory` (GHSA id, CVE id, URL, severity, range,
+  first patched version), `matched_version`, `floating_tag`,
+  `release_versions`, `commit_sha`,
+  `repository`, `refs_checked`, `refs_total`, `affected_refs`,
+  `current_name`, `old_owner_claimable`, `mutable_refs`,
+  `mutable_ref_count`.
+
+Graph-check findings are located at the workflow that uses the action (line
+0), or at `action_<ref>` for an action deeper in the chain.
+
+**`coverage`** (new in 1.2)
+
+| Field | Content |
+| ----- | ------- |
+| `complete` | `true` when nothing below reports a gap |
+| `scanners` | Names of the scanners that ran |
+| `graph_checks` | `enabled`, `expected`, `ran`, `api_calls` |
+| `honor_ignores` | Whether `--honor-ignores` was used |
+| `errors`, `errors_total` | `{stage, item, message}` records (at most 200 listed) and their total |
+| `skipped_workflows` | Workflows that could not be downloaded or parsed |
+| `unscanned_references` | Count per status: `unresolved`, `error`, `limit`, `max_depth`, `reusable_workflow`, `unrecognised_status` |
+| `discovery_truncated` | The action limit was reached |
+
+**`gate`**: `evaluated`, `passed`, `threshold`, `reasons`,
+`blocking_findings_count`, `excluded_findings`, `residual_findings` and
+`honor_ignores` (both new in 1.2), and `pin_plan` (`files_changed`,
+`entries`, `entries_total`, `skipped`, `skipped_total`).
+
+## Limits and known limitations
+
+**Not analysed**
+
+- Reusable workflows are not scanned, and neither are the actions they call.
+  They are reported as unscanned, make the scan exit with code 1 and block
+  `--create-pr`. A repository that calls another repository's reusable
+  workflow cannot pass the gate yet.
+- A local action that a third-party action generates at run time is not in
+  the repository and cannot be read. The reference stays unresolved, with
+  the same effect.
+- References written with the `$/` prefix are not supported and not scanned.
+- Only `action.yml` / `action.yaml` is read. The code an action runs from
+  other files (`dist/index.js`, shell scripts, a Dockerfile) and the content
+  of container images are not analysed.
+- Workflows and local actions are read at the tip of the default branch, not
+  at the commit of a pull request or another branch.
+
+**The built-in rules**
+
+- They are regular expressions over text. They do not follow indirection: a
+  command assembled from variables, an alias, a script downloaded in one
+  step and run in another, or a spelling the pack does not list.
+- Comments and prose count as matches, so documentation that quotes an
+  attack can be reported.
+
+**Pinning**
+
+- A value that is not a step but is written exactly like a step line and
+  equals a real step reference of the same file (for example a `with:` input
+  named `uses`) is rewritten too.
+- Files with YAML anchors or aliases are not rewritten at all.
+
+**Graph checks**
+
+- Advisory matching follows published version ranges, not analysis of the
+  commit. A compromised release that has no advisory is not detected, and a
+  finding does not prove that the scanned commit contains the code.
+- Advisories identify releases by name. A commit whose only version tags are
+  outside an advisory's range is reported clean, and a floating tag whose
+  releases straddle an ordered range (`v45` against `<= 45.0.7`) is treated
+  as unaffected when the same commit also carries a full release tag outside
+  the range. Someone who can push tags to the action's repository can
+  therefore hide an affected commit.
+- An advisory filed under a repository's earlier name is found only when the
+  repository-name part is unchanged and the earlier name still redirects.
+- The impostor search is bounded. In a repository with many diverging
+  branches the result can be `actchain-commit-unverified`, which blocks the
+  gate until the pin is confirmed by hand or changed.
+- The request budget is shared. On a very large action chain it can run out;
+  the remaining actions are reported as not checked. Raise
+  `--graph-checks-budget`.
+- An advisory entry that ActChain cannot interpret is a coverage error
+  naming the advisory.
+
+**References**
+
+- Abbreviated SHAs, `refs/pull/*` references and remote references with
+  `.` or `..` path segments are not resolved.
+- At most 250 actions per scan and `--max-depth` levels are followed.
+
+**Scanner subprocess environment**
+
+- Credentials are removed by variable name (a fixed list plus a pattern for
+  names such as `*_TOKEN`, `*_SECRET`, `*_KEY`). Values are not inspected, so
+  a secret stored under an unrelated name stays in the environment.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+| ------- | ------------- |
+| `Coverage — INCOMPLETE`, exit code 1 | Part of the scan did not happen. The panel lists each item with its reason |
+| "the zizmor scanner did not run" (gate) | zizmor is missing or blocked. `pip install zizmor`, then check `actchain info` |
+| "graph checks reached their limit of N GitHub API requests" | Raise `--graph-checks-budget` |
+| A reference is shown as "not resolved" | The note after it gives the reason: the tag or branch does not exist in the named repository, it is an abbreviated SHA or `refs/pull/*` reference, the definition file could not be used, or it is a local path that does not exist in the repository. Use a tag, a branch or a full SHA |
+| A workflow is shown as "(skipped — could not be fetched or parsed)" | The file could not be downloaded or is not a valid workflow. The scan is incomplete (exit code 1) |
+| Gate: "unpinned reference(s) in the repository's own files that this pull request does not pin" | The planner refused those lines; the reason is given per `file:line`. Pin them by hand or rewrite the step as a plain `uses: owner/repo@ref` line |
+| A scanner is "Blocked by OS policy" (Windows) | Smart App Control or an App Control policy refused the unsigned binary. Allow it, turn Smart App Control off, or use WSL |
+| `--ai` stops with a missing key or package | `pip install "actchain[ai]"` and set `ANTHROPIC_API_KEY` in the same terminal session |
+| "Workflow must have an 'on' trigger" | The file is not a complete workflow (a template or an action definition) |
+| GitHub rate limit or permission errors | Use a token with access to the repository; `--create-pr` needs `contents:write`, `pull-requests:write` and `workflows:write` |
+
+`--debug` writes a detailed log to `<output-dir>/actchain_debug.log`. Log
+output is filtered for token-shaped strings.
+
+## Development
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the quality checks and the
+security invariants.
+
+### Package layout
 
 ```
 actchain/
-├── __init__.py               # Package initialization and main exports
-├── constants.py              # Project-wide constants and configuration
-├── logging_config.py         # Logging setup and configuration
-├── ai/                       # Optional AI triage & audit (--ai)
-├── cli/                      # Command-line interface
-├── core/                     # Core business logic
-├── pipeline/                 # Staged scan pipeline
-├── pinning/                  # Pin-plan builder and pinning PR
-├── scanners/                 # Security scanners
-├── reports/                  # Report generation
-└── utils/                    # Utility functions
+├── cli/          # Commands, option validation, terminal rendering
+├── core/         # GitHub client, workflow parser, action resolver, reference grammar
+├── pipeline/     # Stages, scan context, typed progress events
+├── scanners/     # zizmor, built-in rule engine, OpenGrep/Semgrep, factory
+├── rules/        # Bundled rule pack (github-actions/*.yaml)
+├── checks/       # Graph checks: advisories, impostor, repo_health, transitive
+├── ai/           # Opt-in triage and audit (Anthropic API)
+├── pinning/      # Pin-plan builder and pull request creation
+├── reports/      # JSON, HTML, PDF and graph output
+├── utils/        # File, path, system and security helpers
+└── constants.py  # Limits, rule ids, gate rule sets, exit codes
 ```
 
-## 🧠 Core Concepts
-
-### 1. Workflow Scanning Process
-
-**Workflow**: A GitHub Actions YAML file that defines CI/CD automation
-**Action**: A reusable unit of code that performs a specific task
-**Dependency**: An action that another action depends on (directly or transitively)
-**Supply Chain**: The complete tree of all actions and their dependencies
-
-### 2. Dependency Resolution
-
-ActChain builds a dependency tree by:
-1. Parsing workflow files to extract action references
-2. Fetching action definitions from GitHub
-3. Analyzing composite actions for nested dependencies
-4. Recursively following the dependency chain
-5. Detecting circular dependencies and handling edge cases
-
-### 3. Security Scanning
-
-Multiple scanners analyze different aspects:
-- **Static Analysis**: Code patterns and configurations
-- **Permission Analysis**: Excessive or unnecessary permissions
-- **Dependency Security**: Known vulnerabilities in dependencies
-- **Best Practices**: Adherence to security guidelines
-
-### 4. Report Generation
-
-Results are consolidated into:
-- **JSON Reports**: Machine-readable structured data (schema v1.1, see below)
-- **HTML Reports**: Human-readable static reports
-- **PDF Reports**: Optional executive summary (`--pdf`)
-- **Dependency Graphs**: Visual representations of the supply chain
-
-### 5. Pinning Policy Gate
-
-With `--create-pr`, the scan ends in a gate decision: the pinning PR opens
-only when no counted finding reaches `--pr-gate-severity` *and* coverage was
-complete. The gate is **monotonic** (AI triage verdicts are advisory
-annotations; only raw tool findings and AI-audit findings count) and
-**fail-closed** (any scan error, skipped workflow, unresolved ref, discovery
-cutoff or incomplete AI coverage blocks it). Findings that pinning itself
-remediates (`unpinned-uses`-style rules) are excluded. See `GateResult` in
-`actchain/pipeline/context.py`.
-
-## 📚 Module Documentation
-
-### CLI Module (`actchain/cli/`)
-
-**Purpose**: Handles all user interaction and command-line interface
-
-#### `cli/main.py`
-- **Function**: Main entry point for the CLI application
-- **Key Features**: 
-  - ASCII logo display
-  - Dependency checking
-  - Error handling and graceful exit
-- **Entry Point**: Called when user runs `actchain` command
-
-#### `cli/commands.py`
-- **Function**: Defines CLI commands and their parameters
-- **Key Commands**:
-  - `scan`: Main scanning command with all options
-  - `info`: Environment and dependency information
-  - `setup`: Check the environment; `--install-all` installs scanner packages
-  - `test-scanner`: Verify that scanners run correctly
-  - `list-workflows`: List workflows in a repository
-- **Validation**: Input validation and user guidance
-
-#### `cli/display.py`
-- **Function**: All UI display logic and scanning orchestration
-- **Key Features**:
-  - Progress tracking with Rich library
-  - Interactive workflow selection
-  - Error display with helpful suggestions
-  - Results presentation and formatting
-- **Integration**: Coordinates between all other modules
-
-### Core Module (`actchain/core/`)
-
-**Purpose**: Core business logic and GitHub API interaction
-
-#### `core/github_client.py`
-- **Function**: GitHub API client for fetching workflows and actions
-- **Key Features**:
-  - Authentication handling
-  - Rate limiting awareness
-  - Caching for performance
-  - Error handling with retry logic
-- **Security**: Safe token handling and log sanitization
-
-#### `core/workflow_parser.py`
-- **Function**: Parses GitHub Actions YAML workflows
-- **Key Features**:
-  - YAML parsing and validation
-  - Action reference extraction
-  - Composite action support
-  - Permission analysis
-- **Error Handling**: Detailed error messages for malformed workflows
-
-#### `core/action_resolver.py`
-- **Function**: Resolves action references and builds dependency trees
-- **Key Features**:
-  - Action content fetching
-  - Dependency extraction from multiple sources
-  - Caching for performance
-  - Security analysis of action configurations
-- **Intelligence**: Known dependency patterns for popular actions
-
-#### `core/refs.py`
-- **Function**: Centralized parsing and validation of action references
-- **Key Features**:
-  - Single strict grammar for `owner/repo[/subpath][@ref]`, shared by the
-    resolver, GitHub client and pinning
-  - Rejects `docker://`, local, expression and malformed refs early
-  - Classifies refs: SHA-pinned, short SHA, reusable workflow
-
-### Pipeline Module (`actchain/pipeline/`)
-
-**Purpose**: The staged scan pipeline — console-free scan orchestration
-
-#### `pipeline/context.py`
-- **Function**: `ScanContext`, the mutable shared state passed through stages
-- **Key Features**:
-  - `findings` is the single source of truth; every finding gets a stable
-    `finding_id` when added
-  - Plain-data `ActionNode` dependency trees (the CLI renders Rich trees from them)
-  - `GateResult` (monotonic, fail-closed gate outcome) and `PinPlan` dataclasses
-
-#### `pipeline/base.py` and `pipeline/pipeline.py`
-- **Function**: The `Stage` ABC and the `ScanPipeline` runner
-- **Error Semantics**: per-item failures are recorded without aborting; a
-  `StageError` from a non-critical stage is recorded and the run continues;
-  only a critical stage (discovery) aborts the pipeline
-
-#### `pipeline/events.py`
-- **Function**: Typed progress events (`StageStarted/Finished/Failed`,
-  `ItemProgress`, `Notice`)
-- **Design**: stages emit events, the CLI display layer renders them (and
-  escapes untrusted payload strings)
-
-#### `pipeline/stages.py`
-- **Function**: The concrete stages, in scan order (see Architecture Overview)
-- **Key Features**:
-  - `PolicyGateStage` evaluates the fail-closed gate and computes the pin plan
-    before reporting, so every report format carries the verdict
-  - `PinningPRStage` runs after `ReportStage`, so a PR failure can never lose
-    the reports; the PR URL is patched into the consolidated JSON
-
-### AI Module (`actchain/ai/`) — optional
-
-**Purpose**: Opt-in AI analysis (`--ai`), installed via the `ai` extra
-
-#### `ai/client.py`
-- **Function**: `AIClient`, a budgeted wrapper around the Anthropic Messages API
-- **Key Features**:
-  - Lazy `anthropic` import; the SDK resolves `ANTHROPIC_API_KEY` itself (env only)
-  - Hard cap of 12 API requests per scan (`AI_MAX_CALLS_PER_SCAN`)
-  - Structured-output requests; SDK errors mapped to constructed
-    `AIAnalysisError` messages (raw exception text never reaches the console)
-
-#### `ai/triage.py`
-- **Function**: Agent A — advisory triage of tool findings
-- **Key Features**:
-  - Annotates findings in place (`ai_triage`: verdict + rationale); never
-    removes or re-ranks them
-  - Prompt-injection hardening: verdicts validated against the whitelist and
-    the finding IDs actually sent; everything else is dropped and counted
-
-#### `ai/audit.py`
-- **Function**: Agent B — malicious-behavior audit of action definitions
-- **Key Features**:
-  - Dedupes by content, skips `actions/`/`github/` namespaces, orders
-    deepest-first then unpinned-first, caps at 30 actions per scan
-  - May only add findings (`source_scanner: "AI Audit (Claude)"`); the
-    `malicious` flag requires at least medium model confidence
-  - Records honest per-action coverage statuses (audited, truncated, skipped,
-    failed, not_audited) that the policy gate consumes
-
-### Pinning Module (`actchain/pinning/`)
-
-**Purpose**: Pin-plan building and pinning PR creation
-
-#### `pinning/planner.py`
-- **Function**: `build_pin_plan` — pure textual rewrite of workflow `uses:` lines
-- **Key Features**:
-  - Writes only the commit SHAs recorded when the content was scanned (never
-    re-resolves refs)
-  - Preserves formatting and comments; rewrites only parser-confirmed step
-    refs (ignores `uses:`-looking text inside `run:` scripts and comments)
-  - Skips reusable workflows, already-pinned refs and refs without a recorded
-    SHA, with fixed reason strings
-
-#### `pinning/pr.py`
-- **Function**: Hardened PR body rendering and branch/commit/PR creation
-- **Key Features**:
-  - No raw workflow line content in the PR body; every dynamic value is
-    validated and rendered inside length-capped code spans
-  - TOCTOU guard: every changed file is verified byte-for-byte against its
-    scan-time content at the base commit before anything is created
-  - One commit via the Git Data API on a fresh
-    `actchain/pin-actions-<timestamp>` branch; never force-pushes
-
-### Scanners Module (`actchain/scanners/`)
-
-**Purpose**: Security scanner implementations and management
-
-#### `scanners/base.py`
-- **Function**: Abstract base class defining scanner interface
-- **Key Features**:
-  - Common scanner functionality
-  - Severity filtering
-  - Report structure standardization
-- **Design Pattern**: Template method pattern for consistent behavior
-
-#### `scanners/zizmor.py`
-- **Function**: Zizmor scanner implementation
-- **Key Features**:
-  - GitHub Actions specific security rules
-  - Fast and accurate scanning
-  - Clear installation instructions when missing (never auto-installs)
-- **Output Parsing**: Converts Zizmor output to standardized format
-
-#### `scanners/opengrep.py`
-- **Function**: OpenGrep/Semgrep scanner implementation
-- **Key Features**:
-  - Advanced static analysis
-  - Extensive rule sets
-  - Fallback pattern matching
-- **Integration**: Uses built-in GitHub Actions rule sets
-
-#### `scanners/factory.py`
-- **Function**: Scanner factory and management
-- **Key Features**:
-  - Scanner instantiation
-  - Error handling for missing scanners
-  - Support for multiple scanner execution
-- **Extensibility**: Easy addition of new scanners
-
-### Reports Module (`actchain/reports/`)
-
-**Purpose**: Report generation and output formatting
-
-#### `reports/manager.py`
-- **Function**: Manages report generation and storage
-- **Key Features**:
-  - Unique scan directory creation
-  - Consolidated report generation
-  - Dependency graph generation
-  - Statistics aggregation
-- **Organization**: Creates timestamped scan directories
-
-#### `reports/html_converter.py`
-- **Function**: Converts JSON reports to static HTML
-- **Key Features**:
-  - Severity-based color coding and grouping
-  - Malicious-behavior banner, pinning-gate section and AI analysis card
-  - All untrusted content HTML-escaped
-  - Responsive design
-
-#### `reports/pdf_converter.py`
-- **Function**: Converts the consolidated JSON report to an executive PDF
-  (optional `pdf` extra, `fpdf2`)
-- **Key Features**:
-  - Summary page: severity totals, scanners, AI status, malicious banner,
-    gate verdict
-  - Full detail for malicious/critical/high findings; medium/low capped at 25
-    each; dependency appendix capped at 50 rows
-  - All attacker-influenced text sanitized and length-capped; a PDF failure
-    never breaks the scan
-
-#### Consolidated report schema (v1.1)
-
-Top-level fields of `consolidated_report.json`:
-
-- `meta` — timestamp, scan_id, total_reports, `report_version` (`"1.1"`)
-- `workflow` — name/path of the primary scanned workflow
-- `findings` — all normalized findings, malicious first then by severity;
-  each carries a stable `finding_id` (`f-0001`…) and `source_scanner`, plus
-  `ai_triage` (advisory verdict + rationale), `malicious`, `confidence` and
-  `action_ref` where applicable
-- `dependencies` — `{name, type, depth, findings_count}` per resolved action
-- `statistics` — severity, scanner and dependency counts
-- `gate` (with `--create-pr`) — evaluated/passed/threshold/reasons, blocking
-  and excluded counts, and `pin_plan` (entries, skipped, files changed)
-- `ai` (with `--ai`) — model, call count, triage summary, audit coverage
-- `pr_url` — patched in after the pinning PR is opened
-
-### Utils Module (`actchain/utils/`)
-
-**Purpose**: Utility functions organized by concern
-
-#### `utils/path_utils.py`
-- **Function**: Path operations and validation
-- **Key Features**: Path normalization, directory creation, filename sanitization
-
-#### `utils/file_utils.py`
-- **Function**: Safe file operations
-- **Key Features**: Secure read/write operations, error handling, encoding management
-
-#### `utils/system_utils.py`
-- **Function**: System operations and environment detection
-- **Key Features**: Command availability checking, platform info, dependency validation
-
-#### `utils/format_utils.py`
-- **Function**: Data formatting utilities
-- **Key Features**: Human-readable duration and file size formatting
-
-#### `utils/security_utils.py`
-- **Function**: Security-related utilities
-- **Key Features**: Secure temporary files, log sanitization, secret detection
-
-## 🛠️ Development Guide
-
-### Setting Up Development Environment
-
-1. **Clone and Setup**:
-   ```bash
-   git clone https://github.com/iggypopi/ActChain.git
-   cd ActChain
-   python -m venv .venv
-   source .venv/bin/activate  # or .venv\Scripts\activate on Windows
-   pip install -e ".[dev,ai,pdf]"
-   ```
-
-2. **Environment Variables**:
-   ```bash
-   export GITHUB_TOKEN="your_github_token_here"
-   export ANTHROPIC_API_KEY="..."     # Optional: only for --ai
-   export ACTCHAIN_LOG_LEVEL="DEBUG"  # Optional: for development
-   ```
-
-### Code Quality Standards
-
-- **Type Hints**: All functions must have comprehensive type hints
-- **Docstrings**: All public functions must have detailed docstrings
-- **Error Handling**: Use custom exception classes for different error types
-- **Logging**: Use appropriate log levels; secrets are centrally redacted by
-  `RedactingFilter`, but never log tokens or raw repository content anyway
-- **Testing**: Write tests for new functionality (`tests/`, run with `pytest`)
-
-### Adding New Features
-
-#### Adding a New Scanner
-
-1. **Create Scanner Class** (`actchain/scanners/new_scanner.py`):
-   ```python
-   from .base import BaseScanner
-   
-   class NewScanner(BaseScanner):
-       def __init__(self, min_severity: str = "low"):
-           super().__init__(min_severity)
-           self.scanner_name = "New Scanner"
-       
-       def scan_workflow(self, content: str, path: str) -> Dict[str, Any]:
-           # Implementation here
-           pass
-       
-       def scan_action(self, action_data: Dict[str, Any]) -> Dict[str, Any]:
-           # Implementation here
-           pass
-   ```
-
-2. **Register in Factory** (`actchain/scanners/factory.py`):
-   ```python
-   from .new_scanner import NewScanner
-
-   # Add to create_scanner method
-   elif scanner_type == "newscanner":
-       return NewScanner(min_severity)
-   ```
-
-3. **Update Constants** (`actchain/constants.py`):
-   ```python
-   SCANNER_TYPES = ['zizmor', 'opengrep', 'newscanner', 'all']
-   ```
-
-4. **Security invariants**: resolve the scanner binary with
-   `SystemUtils.resolve_command`, never by bare name; raise `ScannerError`
-   on execution failure (never return an empty, clean-looking result); and
-   report locations against the original path, not temp files.
-
-#### Adding a New Report Format
-
-1. **Create Converter** (`actchain/reports/new_format_converter.py`):
-   ```python
-   def convert_json_to_new_format(json_path: str) -> Optional[str]:
-       # Implementation here
-       pass
-   ```
-
-2. **Integrate in the ReportStage** (`actchain/pipeline/stages.py`): convert
-   the consolidated JSON after it is written, guarded by a config flag — the
-   `pdf` handling there is the template:
-   ```python
-   if context.config.get('new_format'):
-       context.report_paths['new_format'] = convert_json_to_new_format(consolidated)
-   ```
-
-#### Adding a Pipeline Stage
-
-1. **Subclass `Stage`** (`actchain/pipeline/base.py`): set `name`, implement
-   `run(context, emit)`, and override `enabled(context)` for opt-in stages.
-   Set `critical = True` only if the pipeline cannot continue without it.
-2. **Emit, don't print**: stages are console-free — report progress through
-   typed events (`ItemProgress`, `Notice`); the CLI layer renders and escapes
-   them.
-3. **Isolate per-item failures**: record them with `context.add_error(...)`
-   and raise `StageError` only when the whole stage cannot run.
-4. **Register the stage** in `ActChainDisplay._build_stages`
-   (`actchain/cli/display.py`) at the right point in the order.
-5. **Mind the policy gate**: errors recorded under the `discovery` or
-   `scan:*` stage names count as coverage gaps and fail the pinning gate.
-   New stages must never swallow failures silently, and must never add a way
-   for the gate to pass that it would otherwise fail (it is monotonic and
-   fail-closed by design).
-
-### Testing Strategy
-
-- **Unit Tests**: Test individual components in isolation
-- **Integration Tests**: Test component interactions
-- **End-to-End Tests**: Test complete scanning workflows
-- **Security Tests**: Verify secure handling of sensitive data
-
-### Performance Considerations
-
-- **Caching**: Implement caching for expensive operations (GitHub API calls)
-- **Concurrency**: Consider async operations for I/O-bound tasks
-- **Memory Management**: Handle large dependency trees efficiently
-- **Rate Limiting**: Respect GitHub API rate limits
-
-## ⚙️ Configuration and Settings
-
-### Environment Variables
-
-- `GITHUB_TOKEN`: Required for GitHub API access (preferred over `--token`);
-  when neither is set, the GitHub CLI token (`gh auth token`) is tried
-- `ANTHROPIC_API_KEY`: Required for `--ai`; read by the Anthropic SDK from the
-  environment only (never a CLI flag) and redacted from log output
-- `ACTCHAIN_LOG_LEVEL`: Optional logging level (DEBUG, INFO, WARNING, ERROR)
-- `ACTCHAIN_OUTPUT_DIR`: Optional default output directory (overridden by `--output-dir`)
-
-### Configuration Files
-
-ActChain currently uses command-line arguments for configuration. Future versions might support:
-- `~/.actchain/config.yaml`: User-level configuration
-- `.actchain.yaml`: Project-level configuration
-
-### Default Settings
-
-```python
-# From actchain/constants.py
-DEFAULT_MAX_DEPTH = 5          # Maximum dependency depth
-DEFAULT_MIN_SEVERITY = 'low'   # Minimum severity to report
-DEFAULT_OUTPUT_DIR = './actchain_reports'  # Default output location
-SCANNER_TIMEOUT = 300          # Scanner timeout in seconds
-
-# Safety limits for untrusted content
-MAX_TOTAL_ACTIONS = 250        # Cap on distinct actions resolved per scan
-MAX_DOC_DEPENDENCIES = 10      # Cap on README-derived refs (--deep-scan)
-MAX_TRAVERSAL_DEPTH = 50       # Cap on YAML nesting depth walked
-MAX_TRAVERSAL_NODES = 10000    # Cap on YAML nodes walked
-
-# AI analysis (--ai)
-AI_DEFAULT_MODEL = 'claude-opus-5-5'
-AI_MAX_ACTIONS_AUDITED = 30    # Actions sent to the audit agent per scan
-AI_MAX_CALLS_PER_SCAN = 12     # Hard cap on Anthropic API requests per scan
-
-# Pinning policy gate
-PR_GATE_SEVERITY_DEFAULT = 'high'
-```
-
-## 🔧 Troubleshooting
-
-### Common Issues
-
-#### 1. "Workflow must have an 'on' trigger"
-**Cause**: File is not a complete GitHub Actions workflow
-**Solution**: Verify the file has `on:` and `jobs:` sections, might be a template or composite action
-
-#### 2. "Scanner not found"
-**Cause**: Scanner dependencies not installed
-**Solution**: Install the scanner manually (`pip install zizmor` / `pip install semgrep`,
-or download OpenGrep from its releases page), or run `actchain setup --install-all`
-
-#### 3. "Rate limit exceeded"
-**Cause**: Too many GitHub API requests
-**Solution**: Wait for rate limit reset or use authenticated token with higher limits
-
-#### 4. "Permission denied"
-**Cause**: Invalid or insufficient GitHub token permissions
-**Solution**: Ensure token has `repo` scope and repository access (for
-`--create-pr` it also needs `contents:write` and `pull-requests:write`)
-
-#### 5. "AI analysis unavailable"
-**Cause**: `--ai` without the optional dependency or the API key
-**Solution**: `pip install "actchain[ai]"` and set `ANTHROPIC_API_KEY`
-
-### Debug Mode
-
-Enable debug mode for detailed troubleshooting:
-```bash
-actchain scan --repo owner/repo --debug
-```
-
-This provides:
-- Detailed logging to file
-- Step-by-step execution traces
-- API request/response information
-- Error stack traces
-
-### Log Files
-
-- **Console Logs**: Real-time progress and errors
-- **Debug Logs**: `{output_dir}/actchain_debug.log` (when --debug is used)
-- **Scanner Logs**: Individual scanner outputs in scan directories
-
-## 🚀 Extension Guide
-
-### Architecture Principles for Extensions
-
-1. **Single Responsibility**: Each module should have one clear purpose
-2. **Open/Closed Principle**: Open for extension, closed for modification
-3. **Dependency Injection**: Pass dependencies rather than creating them
-4. **Interface Segregation**: Use specific interfaces rather than large ones
-5. **Composition over Inheritance**: Prefer composition for flexibility
-
-### Extension Points
-
-#### 1. New Scanner Types
-- Implement `BaseScanner` interface
-- Add to factory pattern
-- Update constants and CLI options
-
-#### 2. New Report Formats
-- Create converter functions
-- Integrate with report manager
-- Add CLI options for new formats
-
-#### 3. New Data Sources
-- Extend GitHub client or create new clients
-- Implement standard data interfaces
-- Add authentication mechanisms
-
-#### 4. New Analysis Types
-- Create analysis modules in core/
-- Integrate with action resolver
-- Add configuration options
-
-### Best Practices for Extensions
-
-- **Error Handling**: Use specific exception types
-- **Logging**: Use appropriate log levels and modules
-- **Configuration**: Use constants file for settings
-- **Documentation**: Document all new functionality
-- **Testing**: Write comprehensive tests
-- **Backward Compatibility**: Maintain existing interfaces
-
-### Future Enhancement Ideas
-
-1. **Additional Scanners**: CodeQL, Snyk, custom rules
-2. **More Report Formats**: SARIF, XML
-3. **Native Lockfile Mode**: `gh actions-lock` integration for the pinning PR (v0.3)
-4. **Real-time Monitoring**: Webhook-based scanning
-5. **IDE Integrations**: VS Code extension, GitHub App
-6. **Database Storage**: Persistent storage for scan history
-7. **API Interface**: REST API for programmatic access
-8. **Custom Rules**: User-defined security rules
-9. **Team Features**: Multi-user environments, role-based access
-
----
-
-## 📝 Quick Reference
-
-### Key Files to Remember
-
-- **Entry Point**: `actchain/cli/main.py`
-- **Scan Orchestration**: `actchain/cli/display.py` (builds and runs the pipeline)
-- **Pipeline Stages**: `actchain/pipeline/stages.py`
-- **Configuration**: `actchain/constants.py`
-- **GitHub API**: `actchain/core/github_client.py`
-- **Scanning**: `actchain/scanners/factory.py`
-- **Reports**: `actchain/reports/manager.py`
-
-### Common Development Tasks
-
-- **Add Scanner**: Modify `scanners/` directory
-- **Add Pipeline Stage**: Modify `pipeline/stages.py` + `cli/display.py`
-- **Change CLI**: Modify `cli/commands.py`
-- **Update Constants**: Edit `constants.py`
-- **Fix Bug**: Check relevant module in organized structure
-- **Add Tests**: Create in `tests/` directory
-
-### Important Concepts
-
-- **Dependency Tree**: Hierarchical structure of action dependencies
-- **Supply Chain**: Complete set of actions and their relationships
-- **Composite Actions**: Actions that contain other actions
-- **Security Findings**: Issues discovered by scanners (and, with `--ai`, the AI audit)
-- **Consolidated Report**: Combined results from all scanners
-- **Policy Gate**: Monotonic, fail-closed check deciding whether the pinning PR opens
-
----
-
-*This documentation should serve as your complete reference guide for understanding, maintaining, and extending the ActChain project. Keep it updated as the project evolves!*
+### Key data
+
+- `ScanContext` (`pipeline/context.py`) is the shared state. `findings` is
+  the single list of findings; each gets a stable `finding_id` when added.
+- Errors are recorded with `context.add_error(stage, item, message)`. Errors
+  under the `discovery` and `scan:*` stage names count as missing coverage.
+- `GateResult` and `PinPlan` carry the gate verdict and the planned
+  rewrites.
+
+### Extending
+
+- **A rule for the bundled pack:** add
+  `actchain/rules/github-actions/<name>.yaml` with one rule whose id is
+  `actchain-<name>`, inside the rule and regex subset described in
+  `actchain/scanners/builtin.py`, and add `positive.yml` and `negative.yml`
+  under `tests/fixtures/rules/actchain-<name>/`. `tests/test_rule_pack.py`
+  checks every rule against its fixtures and, when Semgrep is installed,
+  against the real engine.
+- **A graph check:** subclass `GraphCheck` (`actchain/checks/base.py`), make
+  requests only through `GraphApi`, return findings built with
+  `make_finding` and report anything undetermined in `CheckResult.errors`.
+  Add the rule id to `actchain/constants.py` and the check to
+  `default_checks()` in `actchain/checks/__init__.py`.
+- **A scanner:** subclass `BaseScanner`, implement `scan_workflow` and
+  `scan_action`, register it in `actchain/scanners/factory.py` and
+  `SCANNER_TYPES`. Resolve binaries with `SystemUtils.resolve_command`, run
+  them with `run_bounded` and `SystemUtils.scanner_subprocess_env`, and
+  return an error report when a file was not analysed.
+- **A pipeline stage:** subclass `Stage` (`actchain/pipeline/base.py`), emit
+  events instead of printing, record per-item failures with
+  `context.add_error`, and register it in `ActChainDisplay._build_stages`
+  (`actchain/cli/display.py`).
+- **A report format:** convert the consolidated JSON in `ReportStage`, as the
+  PDF converter does.
+
+A new code path must never give the policy gate a way to pass that it would
+otherwise fail.

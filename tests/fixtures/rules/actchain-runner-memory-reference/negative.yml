@@ -1,0 +1,25 @@
+name: process diagnostics
+on: workflow_dispatch
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    steps:
+      - name: other files of a process
+        run: |
+          cat /proc/meminfo
+          cat /proc/self/status
+          grep VmRSS /proc/$PID/status
+          ls -l /proc/$PID/fd | wc -l
+          readlink -f /proc/$PID/exe
+          cd /proc/$PID && cat status
+          d=/proc/$pid; cat $d/status
+          cat /sys/fs/cgroup/memory.max
+          free -m
+      - name: placeholders, the own process and prose
+        run: |
+          echo 'see proc(5): /proc/PID/mem and /proc/[pid]/mem'
+          echo "ptrace_scope=1 stops other users opening /proc/<pid>/mem"
+          MEMF=/proc/self/mem
+          echo "gcore is part of the gdb package"
+          sudo apt-get install -y gdb
+          echo "low mem on the runner image" && cd /tmp

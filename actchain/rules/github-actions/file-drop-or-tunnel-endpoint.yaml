@@ -1,0 +1,43 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-file-drop-or-tunnel-endpoint/.
+#
+# Host names are matched case-insensitively, so each letter is spelled as a
+# class ([Ww][Ee][Bb]...). In plain form the pattern lists:
+#   0x0.st, termbin.com, bashupload.com, paste.ee, pastebin.com, sprunge.us,
+#   oshi.at, tmpfiles.org, catbox.moe, gofile.io, pipedream.net,
+#   beeceptor.com, hookbin.com, ngrok.io, ngrok.app, ngrok.dev,
+#   ngrok-free.app, ngrok-free.dev, trycloudflare.com, serveo.net,
+#   localhost.run, loca.lt, bore.pub, pinggy.io, ://transfer.sh, ://file.io,
+#   ://temp.sh, ://ix.io
+
+rules:
+  - id: actchain-file-drop-or-tunnel-endpoint
+    message: >-
+      The file references an anonymous upload or paste service (transfer.sh, file.io, 0x0.st, termbin,
+      pastebin and similar), a hosted webhook inbox, or a tunnelling service that exposes the runner to
+      the internet (ngrok, trycloudflare, serveo and similar). Some workflows use these for debugging or
+      sharing artifacts, but they are also a common way to move data out of, or get a connection into, a
+      CI job without any account or audit trail.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Anonymous file-drop, paste or tunnelling service
+      actchain-severity: medium
+      confidence: medium
+      category: exfiltration
+      recommendation: >-
+        Confirm what is uploaded or exposed and that it cannot include secrets. Prefer workflow artifacts or
+        storage you control.
+      references:
+        - https://attack.mitre.org/techniques/T1567/
+        - https://attack.mitre.org/techniques/T1572/
+    pattern-regex: |-
+      (?x)
+        (?<![A-Za-z0-9_-])(?:0[Xx]0\.[Ss][Tt]|[Tt][Ee][Rr][Mm][Bb][Ii][Nn]\.[Cc][Oo][Mm]|[Bb][Aa][Ss][Hh][Uu][Pp][Ll][Oo][Aa][Dd]\.[Cc][Oo][Mm]|[Pp][Aa][Ss][Tt][Ee]\.[Ee][Ee]|[Pp][Aa][Ss][Tt][Ee][Bb][Ii][Nn]\.[Cc][Oo][Mm]|[Ss][Pp][Rr][Uu][Nn][Gg][Ee]\.[Uu][Ss]|[Oo][Ss][Hh][Ii]\.[Aa][Tt]|[Tt][Mm][Pp][Ff][Ii][Ll][Ee][Ss]\.[Oo][Rr][Gg]|[Cc][Aa][Tt][Bb][Oo][Xx]\.[Mm][Oo][Ee]|[Gg][Oo][Ff][Ii][Ll][Ee]\.[Ii][Oo]|[Pp][Ii][Pp][Ee][Dd][Rr][Ee][Aa][Mm]\.[Nn][Ee][Tt]|[Bb][Ee][Ee][Cc][Ee][Pp][Tt][Oo][Rr]\.[Cc][Oo][Mm]|[Hh][Oo][Oo][Kk][Bb][Ii][Nn]\.[Cc][Oo][Mm]|[Nn][Gg][Rr][Oo][Kk]\.[Ii][Oo]|[Nn][Gg][Rr][Oo][Kk]\.[Aa][Pp][Pp]|[Nn][Gg][Rr][Oo][Kk]\.[Dd][Ee][Vv]|[Nn][Gg][Rr][Oo][Kk]-[Ff][Rr][Ee][Ee]\.[Aa][Pp][Pp]|[Nn][Gg][Rr][Oo][Kk]-[Ff][Rr][Ee][Ee]\.[Dd][Ee][Vv]|[Tt][Rr][Yy][Cc][Ll][Oo][Uu][Dd][Ff][Ll][Aa][Rr][Ee]\.[Cc][Oo][Mm]|[Ss][Ee][Rr][Vv][Ee][Oo]\.[Nn][Ee][Tt]|[Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]\.[Rr][Uu][Nn]|[Ll][Oo][Cc][Aa]\.[Ll][Tt]|[Bb][Oo][Rr][Ee]\.[Pp][Uu][Bb]|[Pp][Ii][Nn][Gg][Gg][Yy]\.[Ii][Oo])(?![A-Za-z0-9_-])(?!\.[A-Za-z0-9])
+      | ://(?:[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]\.[Ss][Hh]|[Ff][Ii][Ll][Ee]\.[Ii][Oo]|[Tt][Ee][Mm][Pp]\.[Ss][Hh]|[Ii][Xx]\.[Ii][Oo])(?![A-Za-z0-9_.-])
+      | (?<![\w./-])(?:ngrok|cloudflared)[ \t]{1,4}(?:http|tcp|tunnel|start)[ \t]

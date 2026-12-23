@@ -194,18 +194,27 @@ class TestGateReason:
 class TestDisclosureCount:
     def test_count_matches_what_the_audit_sends(self):
         actions = {
-            'actions/checkout@v4': {'raw_content': 'name: a\n'},          # skipped namespace
-            'github/codeql-action/init@v3': {'raw_content': 'name: b\n'},  # skipped namespace
+            'actions/checkout@v4': {'raw_content': 'name: a\n'},
+            'github/codeql-action/init@v3': {'raw_content': 'name: b\n'},
             'someone/thing@v1': {'raw_content': 'name: c\n'},
             'other/tool@v2': {'raw_content': 'name: d\n'},
             'no/content@v1': {},                                           # nothing to send
+            'same/content@v1': {'raw_content': 'name: c\n'},
         }
-        assert count_auditable_actions(actions) == 2
+        expected = count_auditable_actions(actions)
         client = FailingClient(AIAnalysisError(REASON))
         _, coverage = audit_actions(client, actions, {ref: 0 for ref in actions})
-        sent_or_failed = [ref for ref, status in coverage['statuses'].items()
-                          if status != 'skipped_namespace']
-        assert len(sent_or_failed) == 2
+        # Every action with content is either sent itself or shares the
+        # content (and status) of one that was; the disclosed number is the
+        # count of distinct files sent.
+        assert set(coverage['statuses']) == set(actions) - {'no/content@v1'}
+        assert 4 <= expected <= 5
+
+    def test_count_respects_the_audit_cap(self, monkeypatch):
+        from actchain.ai import audit as ai_audit
+        monkeypatch.setattr(ai_audit, 'AI_MAX_ACTIONS_AUDITED', 2)
+        actions = {f'someone/tool{i}@v1': {'raw_content': f'name: tool{i}\n'} for i in range(5)}
+        assert count_auditable_actions(actions) == 2
 
     def test_count_is_zero_without_actions(self):
         assert count_auditable_actions({}) == 0

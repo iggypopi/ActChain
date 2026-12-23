@@ -31,7 +31,14 @@ from actchain.reports.manager import ReportManager
 # ---------------------------------------------------------------------------
 
 class _NamedScanner:
-    scanner_name = 'Stub Scanner'
+    # The gate requires the zizmor scanner to have run.
+    scanner_name = 'Zizmor Scanner'
+
+
+# The gate compares against the real default check names, not just the
+# recorded 'expected' list.
+_CHECK_NAMES = [check.name for check in __import__('actchain.checks', fromlist=['x']).default_checks()]
+GRAPH_CHECKS_DONE = {'expected': list(_CHECK_NAMES), 'ran': list(_CHECK_NAMES), 'api_calls': 3}
 
 
 def make_context(tmp_path=None, **config):
@@ -39,6 +46,7 @@ def make_context(tmp_path=None, **config):
     base_config.update(config)
     context = ScanContext(config=base_config)
     context.scanners = [_NamedScanner()]  # non-empty: "scanners ran"
+    context.graph_checks = dict(GRAPH_CHECKS_DONE)  # the graph checks completed
     context.workflows = [{'name': 'ci.yml', 'path': '.github/workflows/ci.yml',
                           'content': 'on: push\njobs: {a: {steps: []}}\n'}]
     context.parsed_workflows = {'.github/workflows/ci.yml': {'on': 'push'}}
@@ -116,12 +124,157 @@ class TestGateMonotonic:
         assert any('malicious' in r for r in gate.reasons)
 
     def test_pin_remediated_rules_are_excluded(self, stub_pinning):
+        # Unpinned references in the scanned repository's own workflows are
+        # exactly what the pinning PR rewrites.
+        # (the stub pin plan rewrites .github/workflows/ci.yml line 3)
         context = make_context()
-        context.add_finding({'rule_id': 'unpinned-github-action', 'title': 'x', 'severity': 'high'})
-        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'y', 'severity': 'high'})
+        own = {'path': '.github/workflows/ci.yml', 'line': 3, 'column': 9}
+        context.add_finding({'rule_id': 'unpinned-github-action', 'title': 'x',
+                             'severity': 'high', 'location': dict(own)})
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'y',
+                             'severity': 'high', 'location': dict(own)})
         gate = run_gate(context)
         assert gate.passed
         assert gate.excluded_findings == 2
+        assert gate.residual_findings == 0
+
+    def test_own_workflow_reference_the_plan_does_not_rewrite_still_blocks(self, stub_pinning):
+        # "Fixed by this PR" is only true for references the pin plan really
+        # rewrites. A reference in the repository's own workflow that the
+        # plan leaves alone (a reusable workflow, an unresolved action) is an
+        # ordinary finding and blocks by its severity.
+        context = make_context()
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'y', 'severity': 'high',
+                             'location': {'path': '.github/workflows/ci.yml', 'line': 5}})
+        gate = run_gate(context)
+        assert not gate.passed
+        assert gate.excluded_findings == 0
+        assert gate.residual_findings == 0
+        # The reason names the file and line to fix by hand.
+        assert any("does not pin" in r and '.github/workflows/ci.yml:5' in r for r in gate.reasons)
+
+    def test_unpinned_reference_inside_an_own_local_action_blocks(self, stub_pinning):
+        # A local action is the repository's own file: its maintainers can
+        # fix it, so an unpinned reference there is not "third-party
+        # residual risk" - and the pin plan does not rewrite it either.
+        context = make_context()
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'x', 'severity': 'high',
+                             'location': {'path': 'action_./.github/actions/setup', 'line': 4}})
+        gate = run_gate(context)
+        assert not gate.passed
+        assert gate.residual_findings == 0
+        assert gate.excluded_findings == 0
+
+    def test_gate_requires_zizmor_to_have_run(self, stub_pinning):
+        # Without zizmor nothing looks for workflow misconfiguration; the
+        # built-in rules alone must not be enough to open a pinning PR.
+        context = make_context()
+
+        class _Builtin:
+            scanner_name = 'ActChain Rules'
+
+        context.scanners = [_Builtin()]
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any('zizmor scanner did not run' in r for r in gate.reasons)
+
+    @pytest.mark.parametrize('graph_checks', [
+        {},                                                        # never ran
+        {'expected': [], 'ran': []},                               # ran no check
+        {'expected': ['advisories', 'impostor-commit'], 'ran': ['advisories']},  # one crashed
+    ])
+    def test_gate_requires_the_graph_checks_to_have_completed(self, stub_pinning, graph_checks):
+        context = make_context()
+        context.graph_checks = graph_checks
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any('graph check' in r for r in gate.reasons)
+
+    def test_unscanned_reusable_workflows_block(self, stub_pinning):
+        context = make_context()
+        context.action_nodes = {'.github/workflows/ci.yml': [
+            ActionNode(ref='org/pipelines/.github/workflows/release.yml@main', depth=0,
+                       status='reusable_workflow')]}
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any('reusable workflow' in r for r in gate.reasons)
+
+    @pytest.mark.parametrize('status,expected', [('skipped_cap', 'audit cap'),
+                                                 ('truncated', 'too large')])
+    def test_ai_audit_that_skipped_or_truncated_is_not_full_coverage(
+            self, stub_pinning, status, expected):
+        # Which actions fall outside the audit is influenced by the scanned
+        # content (a padded dependency list, a payload in the middle of a
+        # large file), so it cannot count as covered.
+        context = make_context(ai=True)
+        context.ai_summary = {
+            'enabled': True, 'model': 'm',
+            'audit_coverage': {'enabled': True, 'audited': 1, 'failed_batches': 0,
+                               'statuses': {'a/b@v1': 'audited', 'c/d@v1': status}},
+        }
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any(expected in r for r in gate.reasons)
+
+    def test_honor_ignores_is_recorded_on_the_gate(self, stub_pinning):
+        assert run_gate(make_context(honor_ignores=True)).honor_ignores is True
+        assert run_gate(make_context()).honor_ignores is False
+
+    def test_unpinned_refs_inside_third_party_actions_are_residual_not_remediated(self, stub_pinning):
+        # The PR cannot rewrite a reference inside someone else's action.yml,
+        # so it must not be counted as "fixed by pinning".
+        context = make_context()
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'x', 'severity': 'high',
+                             'location': {'path': 'action_some/tool@v1', 'line': 7, 'column': 5}})
+        context.add_finding({'rule_id': 'actchain-transitive-mutable-ref', 'title': 'y',
+                             'severity': 'medium',
+                             'location': {'path': 'action_some/tool@v1', 'line': 0, 'column': 0}})
+        gate = run_gate(context)
+        assert gate.excluded_findings == 0
+        assert gate.residual_findings == 2
+        # Reported, not blocking, by default.
+        assert gate.passed
+
+    def test_strict_transitive_blocks_on_residual_references(self, stub_pinning):
+        context = make_context(strict_transitive=True)
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'x', 'severity': 'high',
+                             'location': {'path': 'action_some/tool@v1', 'line': 7, 'column': 5}})
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any('--strict-transitive' in reason for reason in gate.reasons)
+        assert gate.residual_findings == 1
+
+    def test_strict_transitive_does_not_block_own_workflow_refs(self, stub_pinning):
+        context = make_context(strict_transitive=True)
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'x', 'severity': 'high',
+                             'location': {'path': '.github/workflows/ci.yml', 'line': 3}})
+        gate = run_gate(context)
+        assert gate.passed
+        assert gate.excluded_findings == 1
+
+    @pytest.mark.parametrize('rule_id', ['actchain-commit-unverified',
+                                         'actchain-advisory-version-unknown'])
+    def test_could_not_verify_findings_block_whatever_their_severity(self, stub_pinning, rule_id):
+        # "Could not verify that this SHA belongs to the repository" and
+        # "could not tell which release this is, and the repository has
+        # advisories" are coverage gaps: the gate must not pass over them
+        # even though the findings themselves are rated below the threshold.
+        context = make_context()
+        context.add_finding({'rule_id': rule_id, 'title': 'x', 'severity': 'low',
+                             'location': {'path': '.github/workflows/ci.yml', 'line': 0}})
+        gate = run_gate(context)
+        assert not gate.passed
+        assert any('could not be' in reason and 'verified' in reason for reason in gate.reasons)
+
+    def test_finding_without_location_is_not_treated_as_remediated(self, stub_pinning):
+        # No location means it cannot be shown to sit in a third-party
+        # action either: it is neither excluded nor residual, it blocks.
+        context = make_context()
+        context.add_finding({'rule_id': 'unpinned-uses', 'title': 'x', 'severity': 'high'})
+        gate = run_gate(context)
+        assert gate.excluded_findings == 0
+        assert gate.residual_findings == 0
+        assert not gate.passed
 
     def test_below_threshold_passes(self, stub_pinning):
         context = make_context()
@@ -212,7 +365,30 @@ class TestScannerErrorIngestion:
         stage = ScannerStage(_NamedScanner(), 0)
         context = make_context()
         stage._ingest_report(context, {'results': {'error': '', 'findings': []}}, item='a/b@v1')
-        assert any(e.stage == 'scan:Stub Scanner' for e in context.errors)
+        assert any(e.stage == 'scan:Zizmor Scanner' for e in context.errors)
+
+    @pytest.mark.parametrize('report', [
+        {}, {'results': None}, {'results': {}}, {'results': {'findings': 'none'}},
+        {'result': {'findings': []}}, None, 'clean',
+    ])
+    def test_malformed_report_is_missing_coverage_not_a_clean_item(self, report):
+        from actchain.pipeline.stages import ScannerStage
+
+        stage = ScannerStage(_NamedScanner(), 0)
+        context = make_context()
+        stage._ingest_report(context, report, item='a/b@v1')
+        assert [e.item for e in context.errors] == ['a/b@v1']
+        assert 'malformed' in context.errors[0].message
+
+    def test_malformed_finding_is_an_error_and_the_rest_is_kept(self):
+        from actchain.pipeline.stages import ScannerStage
+
+        stage = ScannerStage(_NamedScanner(), 0)
+        context = make_context()
+        good = {'rule_id': 'x', 'severity': 'high', 'title': 't'}
+        stage._ingest_report(context, {'results': {'findings': ['oops', good]}}, item='a/b@v1')
+        assert len(context.findings) == 1
+        assert len(context.errors) == 1
 
 
 # ---------------------------------------------------------------------------

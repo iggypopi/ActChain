@@ -1,0 +1,30 @@
+# Copyright (c) 2025 Igor Stepansky
+# SPDX-License-Identifier: MIT
+#
+# ActChain rule pack - Semgrep/OpenGrep rule syntax, restricted to the subset
+# documented in actchain/scanners/builtin.py (which also interprets this file
+# in-process). Each line of the pattern is one alternative.
+# Fixtures: tests/fixtures/rules/actchain-upload-to-ip-address/.
+
+rules:
+  - id: actchain-upload-to-ip-address
+    message: >-
+      curl or wget sends data (a request body, form, file upload or POST/PUT) to a URL whose host is a
+      literal public IP address. Legitimate services are addressed by name; a bare address has no owner
+      you can identify and is typical of exfiltration and command-and-control endpoints.
+    severity: WARNING
+    languages: [regex]
+    metadata:
+      title: Data sent to a bare public IP address
+      actchain-severity: medium
+      confidence: medium
+      category: exfiltration
+      recommendation: >-
+        Identify who operates the address and what is sent to it. Use a named, TLS-verified endpoint you
+        control.
+      references:
+        - https://attack.mitre.org/techniques/T1048/
+    pattern-regex: |-
+      (?x)
+        (?<![\w.-])curl(?=[^\n]{0,300}[ \t](?:-[A-Za-z]{0,6}[dFT]|--data(?:-binary|-raw|-urlencode|-ascii)?(?![\w-])|--form(?:-string)?(?![\w-])|--upload-file(?![\w-])|--json(?![\w-])|-X[ \t]{0,2}["']?(?:POST|PUT)|--request[ \t=]{1,2}["']?(?:POST|PUT)))[ \t][^\n]{0,300}https?://(?!(?:127|10|0)\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9.])
+      | (?<![\w.-])wget(?=[^\n]{0,300}[ \t]--(?:post-(?:data|file)|body-(?:data|file)|method[ \t=]{1,2}["']?(?:POST|PUT)))[ \t][^\n]{0,300}https?://(?!(?:127|10|0)\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?![0-9.])

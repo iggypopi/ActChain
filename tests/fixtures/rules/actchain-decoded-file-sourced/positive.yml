@@ -1,0 +1,39 @@
+name: build
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # The first two steps are taken from public workflows. They are reported
+      # by this rule ONLY: actchain-encoded-payload-execution (high) must stay
+      # silent on a decoded file that is sourced.
+      - name: Run e2e Test
+        run: |
+          # ruleid: actchain-decoded-file-sourced
+          echo ${{ secrets.CI_SECRET }} | base64 -d > .env
+          source .env
+          cat .env
+          ${{ inputs.e2eTestCommand }}
+      - name: deploy
+        run: |
+          cd $WORKDIR
+          git pull origin master
+          # ruleid: actchain-decoded-file-sourced
+          echo $DOT_ENV | base64 -d > .env
+          source .env
+          docker build -t $IMAGE:$TAG .
+      - name: other spellings
+        run: |
+          # ruleid: actchain-decoded-file-sourced
+          echo "$ENV_FILE_B64" | base64 -d > .env && source .env
+          # ruleid: actchain-decoded-file-sourced
+          echo "$ENV_FILE_B64" | base64 --decode > ci.env
+          . ci.env
+          # ruleid: actchain-decoded-file-sourced
+          echo "$ENV_B64" | base64 -d > "$RUNNER_TEMP/build.env"
+          set -a
+          source "$RUNNER_TEMP/build.env"
+          # ruleid: actchain-decoded-file-sourced
+          echo "$ENV_B64" | base64 -D > ./deploy.env; set -a; . ./deploy.env
+          # ruleid: actchain-decoded-file-sourced
+          base64 -d settings.b64 > settings.sh && . ./settings.sh

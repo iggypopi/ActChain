@@ -15,10 +15,19 @@ anchors are preserved, and only the ``@ref`` token of a confirmed step-level
 candidate is then validated with :func:`actchain.core.refs.parse_action_ref`
 and must match a ref the YAML parser extracted for that workflow, which kills
 ``uses:``-looking text inside ``run:`` scripts and comments.
+
+Lines are numbered the way the scanners number them: a line ends at LF (or
+CRLF) and nowhere else. A file holding any other line-break character is not
+rewritten at all, because YAML parsers, scanners and this module would not
+agree on where its lines are. A parser-confirmed reference the locators do
+not recognise is never ignored silently: it becomes a SkippedPin, so the
+policy gate can say which line has to be pinned by hand.
 """
 
 import difflib
 import re
+
+import yaml
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..core.refs import is_full_sha, parse_action_ref
@@ -28,6 +37,25 @@ from ..pipeline.context import PinPlan, PinPlanEntry, SkippedPin
 REASON_REUSABLE_WORKFLOW = 'reusable-workflow (pin manually)'
 REASON_NO_REF = 'no ref specified'
 REASON_NO_RECORDED_SHA = 'no scanned commit SHA recorded'
+REASON_UNSUPPORTED_SHAPE = 'unsupported YAML shape (pin manually)'
+REASON_MULTIPLE_USES = "more than one 'uses:' on the line (pin manually)"
+REASON_LINE_BREAKS = 'file contains unusual line-break characters (pin manually)'
+REASON_ANCHORS = 'file uses YAML anchors or aliases (pin manually)'
+
+# Characters some YAML parsers and str.splitlines() treat as a line break
+# while zizmor and the other scanners count LF only: NEL, LS, PS, VT, FF, the
+# FS/GS/RS separators and a CR that is not part of CRLF. With one of them in
+# a file, "line N" means different things to different tools.
+_UNUSUAL_BREAK_RE = re.compile('[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)')
+
+# A ``uses`` mapping key, plain or quoted.
+_USES_KEY_RE = re.compile(r'(?<![\w-])["\']?uses["\']?[ \t]*:')
+# A line that ends with a ``uses`` key: the value follows on the next line.
+_USES_KEY_AT_END_RE = re.compile(r'(?<![\w-])["\']?uses["\']?[ \t]*:[ \t]*(?:#.*)?$')
+# Text after the first reference of a flow-mapping line that could carry a
+# second step: another ``uses``, an escape sequence (a key spelled with
+# escapes), an alias or a merge key.
+_FLOW_REST_UNSAFE = ('\\', '*', '<<')
 
 # Candidate locator for a block-style step line:
 #   [indent][- ]uses: [quote]<token>[quote][spaces][# comment]
@@ -90,6 +118,59 @@ def _indent_width(line: str) -> int:
         a plain character count is sufficient).
     """
     return len(line) - len(line.lstrip(' \t'))
+
+
+def has_unusual_line_breaks(content: str) -> bool:
+    """Whether the text holds a line-break character other than LF / CRLF."""
+    return bool(_UNUSUAL_BREAK_RE.search(content))
+
+
+def has_anchors_or_aliases(content: str) -> bool:
+    """Whether the YAML text defines an anchor or uses an alias.
+
+    With an alias, one written reference can stand for a step somewhere else
+    in the file (``uses: *ref``, ``- *step``, ``<<: *defaults``), and scanners
+    report such a step at the anchor's line. A line-based rewrite can then
+    neither pin every step nor tell which finding belongs to which line, so
+    the file is left to be pinned by hand. Text the YAML scanner cannot
+    read is treated the same way.
+    """
+    if '&' not in content and '*' not in content:
+        return False
+    try:
+        for token in yaml.scan(content, Loader=yaml.SafeLoader):
+            if isinstance(token, (yaml.AliasToken, yaml.AnchorToken)):
+                return True
+    except Exception:  # pylint: disable=broad-except
+        return True
+    return False
+
+
+def unpinnable_reason(content: str) -> Optional[str]:
+    """The fixed reason a file must not be rewritten at all, or None."""
+    if has_unusual_line_breaks(content):
+        return REASON_LINE_BREAKS
+    if has_anchors_or_aliases(content):
+        return REASON_ANCHORS
+    return None
+
+
+def _contains_ref(line: str, token: str) -> bool:
+    """Whether ``token`` appears in ``line`` as a whole reference."""
+    return re.search(r'(?<![\w./@-])' + re.escape(token) + r'(?![\w./@-])', line) is not None
+
+
+def _pinnable_refs(step_refs: set) -> set:
+    """The parser-confirmed step refs a pin could apply to: remote actions
+    that are not already pinned to a full commit SHA."""
+    wanted = set()
+    for token in step_refs:
+        if not isinstance(token, str):
+            continue
+        parsed = parse_action_ref(token)
+        if parsed is not None and not parsed.is_sha_pinned:
+            wanted.add(token)
+    return wanted
 
 
 def build_pin_plan(
@@ -156,11 +237,38 @@ def _rewrite_workflow(
     Returns:
         The rewritten file text (equal to ``content`` when nothing changed).
     """
-    lines = content.splitlines(keepends=True)
+    # Number lines exactly as zizmor does: split on LF only (a CR before it
+    # belongs to the line ending). str.splitlines() would also split on NEL,
+    # LS, PS, VT, FF and a lone CR and shift every later line number.
+    lines = content.split('\n')
+    # A file with such a character is not rewritten: its references become
+    # SkippedPins, so the findings about them keep blocking the gate.
+    file_reason = unpinnable_reason(content)
+    pinnable = file_reason is None
+    wanted = _pinnable_refs(step_refs)
+    located: set = set()
     scalar_key_indent: Optional[int] = None  # inside a block scalar when set
+    scalar_is_uses = False                   # ... that is the value of a uses: key
+    previous_ends_with_uses = False
+
+    def skip_unlocated(line: str, line_number: int, in_uses_value: bool) -> None:
+        """Record a parser-confirmed reference the locators did not handle."""
+        if not (in_uses_value or _USES_KEY_RE.search(line)):
+            return
+        found = [token for token in wanted if _contains_ref(line, token)]
+        if not found:
+            return
+        located.update(found)
+        if not pinnable:
+            reason = file_reason
+        elif len(_USES_KEY_RE.findall(line)) > 1:
+            reason = REASON_MULTIPLE_USES
+        else:
+            reason = REASON_UNSUPPORTED_SHAPE
+        plan.skipped.append(SkippedPin(path, line_number, reason))
 
     for index, raw_line in enumerate(lines):
-        line = raw_line.rstrip('\r\n')
+        line = raw_line[:-1] if raw_line.endswith('\r') else raw_line
         ending = raw_line[len(line):]
 
         if scalar_key_indent is not None:
@@ -170,22 +278,46 @@ def _rewrite_workflow(
             if not line.strip():
                 continue
             if _indent_width(line) > scalar_key_indent:
+                if scalar_is_uses:
+                    # "uses: >-" with the reference on the following lines.
+                    skip_unlocated(line, index + 1, True)
                 continue
             scalar_key_indent = None  # scalar closed; process this line
+            scalar_is_uses = False
 
+        if not line.strip():
+            continue
         if line.strip().startswith('#'):
             continue  # commented-out line
+
+        value_of_uses = previous_ends_with_uses
+        previous_ends_with_uses = bool(_USES_KEY_AT_END_RE.search(line))
 
         header_indent = _block_scalar_key_indent(line)
         if header_indent is not None:
             scalar_key_indent = header_indent
+            scalar_is_uses = bool(_USES_KEY_RE.search(line))
             continue
 
-        new_line = _rewrite_line(line, path, index + 1, step_refs, actions, plan)
+        handled, new_line = _rewrite_line(line, path, index + 1, step_refs, actions, plan,
+                                          file_reason)
+        if handled is not None:
+            # The line is accounted for, with every reference written on it.
+            located.add(handled)
+            located.update(token for token in wanted if _contains_ref(line, token))
+        else:
+            skip_unlocated(line, index + 1, value_of_uses)
         if new_line is not None:
             lines[index] = new_line + ending
 
-    return ''.join(lines)
+    # A reference the YAML parser found but no line accounts for (an alias,
+    # a key spelled with escapes, ...): still not pinned, still recorded.
+    # Line 0 means "position unknown".
+    for token in sorted(wanted - located):
+        plan.skipped.append(SkippedPin(
+            path, 0, REASON_UNSUPPORTED_SHAPE if pinnable else file_reason))
+
+    return '\n'.join(lines)
 
 
 def _match_candidate(line: str) -> Optional[Tuple[str, str, str, str, bool]]:
@@ -219,7 +351,8 @@ def _rewrite_line(
     step_refs: set,
     actions: Dict[str, Dict[str, Any]],
     plan: PinPlan,
-) -> Optional[str]:
+    file_reason: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
     """Apply the pinning decision table (R8) to a single line.
 
     Args:
@@ -229,31 +362,51 @@ def _rewrite_line(
         step_refs: Parser-confirmed raw refs for this workflow.
         actions: Resolved action data keyed by raw ref.
         plan: Plan being built; entries/skips are appended in place.
+        file_reason: Set when the file must not be rewritten at all (unusual
+            line-break characters, YAML anchors or aliases): a would-be entry
+            becomes a SkippedPin with this reason.
 
     Returns:
-        The rewritten line, or None when the line must stay untouched.
+        ``(handled, new_line)``. ``handled`` is the parser-confirmed reference
+        this line was recognised as holding (an entry or a SkippedPin was
+        recorded for it, or it needs neither), or None when the line is not
+        a recognised step line. ``new_line`` is the rewritten line, or None
+        when the line must stay untouched.
     """
     candidate = _match_candidate(line)
     if candidate is None:
-        return None
+        return None, None
     prefix, quote, token, rest, is_flow = candidate
 
     parsed = parse_action_ref(token)
     if parsed is None or token not in step_refs:
         # Not a parser-confirmed step ref (e.g. uses:-looking text inside a
-        # run: script). Silently ignored — not even a SkippedPin.
-        return None
+        # run: script). The caller checks the line for other references.
+        return None, None
+
+    if is_flow and (_USES_KEY_RE.search(rest) or 'uses' in rest
+                    or any(mark in rest for mark in _FLOW_REST_UNSAFE)):
+        # The line may hold a second step. Rewriting the first reference
+        # would make the line look fixed while the other one stays mutable,
+        # so the whole line is refused and left to be pinned by hand.
+        reason = REASON_MULTIPLE_USES if 'uses' in rest else REASON_UNSUPPORTED_SHAPE
+        plan.skipped.append(SkippedPin(path, line_number, reason))
+        return token, None
 
     if parsed.is_sha_pinned:
-        return None  # already pinned: idempotent re-runs change nothing
+        return token, None  # already pinned: idempotent re-runs change nothing
 
     if parsed.is_reusable_workflow:
         plan.skipped.append(SkippedPin(path, line_number, REASON_REUSABLE_WORKFLOW))
-        return None
+        return token, None
 
     if parsed.ref == '':
         plan.skipped.append(SkippedPin(path, line_number, REASON_NO_REF))
-        return None
+        return token, None
+
+    if file_reason is not None:
+        plan.skipped.append(SkippedPin(path, line_number, file_reason))
+        return token, None
 
     action_data = actions.get(token)
     sha = action_data.get('commit_sha') if isinstance(action_data, dict) else None
@@ -261,11 +414,11 @@ def _rewrite_line(
         # R2: we only ever pin SHAs recorded at scan time; anything else
         # (missing, falsy, malformed) means this ref cannot be pinned safely.
         plan.skipped.append(SkippedPin(path, line_number, REASON_NO_RECORDED_SHA))
-        return None
+        return token, None
     sha = str(sha)
 
     if sha == parsed.ref:
-        return None  # already effectively pinned
+        return token, None  # already effectively pinned
 
     # Replace ONLY the ref substring after '@' within the matched token.
     new_token = token[:len(token) - len(parsed.ref)] + sha
@@ -280,10 +433,10 @@ def _rewrite_line(
     rebuilt = f'{prefix}{quote}{new_token}{quote}'
     if is_flow:
         # A trailing comment would break the flow mapping — never append one.
-        return rebuilt + rest
+        return token, rebuilt + rest
     if '#' in rest:
-        return rebuilt + rest  # existing comment stays untouched
-    return f'{rebuilt}  # {parsed.ref}'
+        return token, rebuilt + rest  # existing comment stays untouched
+    return token, f'{rebuilt}  # {parsed.ref}'
 
 
 def _build_diff_text(
